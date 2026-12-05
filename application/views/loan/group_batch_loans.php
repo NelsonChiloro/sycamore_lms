@@ -149,8 +149,8 @@
                 </div>
                 <div class="col-md-4 col-lg-3 mb-3">
                     <div class="finance-card finance-card-info">
-                        <div class="finance-label">Total Interest</div>
-                        <div class="finance-value">MK <?php echo number_format($batch_summary->total_interest, 2); ?></div>
+                        <div class="finance-label">Interest + Processing Fee</div>
+                        <div class="finance-value">MK <?php echo number_format($batch_summary->total_interest+($batch_summary->total_financed_fees??0), 2); ?></div>
                     </div>
                 </div>
                 <?php if ((float)$batch_summary->total_penalties > 0): ?>
@@ -193,6 +193,7 @@
     $loan_counter = 1;
     foreach ($loans as $loan):
         $payment_balance = isset($loan->payment_balance) ? $loan->payment_balance : null;
+        $financed_fee_total=round(max(0,(float)$loan->loan_amount_total-(float)$loan->loan_principal-(float)$loan->loan_interest_amount-(float)($loan->admin_fees_amount??0)-(float)($loan->loan_cover_amount??0)),2);
         $payment_summary = (object) array(
             'total_payments' => isset($loan->schedule_count) ? (int) $loan->schedule_count : 0,
             'total_paid' => $payment_balance ? (float) $payment_balance->total_paid : 0.0,
@@ -272,6 +273,9 @@
                             <td>Interest Amount:</td>
                             <td>MK<?php echo number_format($loan->loan_interest_amount, 2); ?></td>
                         </tr>
+                        <?php if($financed_fee_total>0): ?>
+                        <tr><td>Processing Fee:</td><td>MK<?php echo number_format($financed_fee_total,2); ?></td></tr>
+                        <?php endif; ?>
                         <tr>
                             <td>Total Amount:</td>
                             <td><strong>MK<?php echo number_format($loan->loan_amount_total, 2); ?></strong></td>
@@ -368,7 +372,7 @@
                                 <th class="text-center">Payment Date</th>
                                 <th class="text-center">Principal</th>
                                 <th class="text-center">Interest</th>
-                                <th class="text-center">Admin Fee</th>
+                                <th class="text-center">Admin Fee</th><th class="text-center">Processing Fee</th>
                                 <th class="text-center">Loan Cover</th>
                                 <th class="text-center">Total Payment</th>
                                 <th class="text-center">Amount Paid</th>
@@ -406,7 +410,7 @@
                                 <td><?php echo date('M d, Y', strtotime($payment->payment_schedule)); ?></td>
                                 <td>MK<?php echo number_format($payment->principal, 2); ?></td>
                                 <td>MK<?php echo number_format($payment->interest, 2); ?></td>
-                                <td>MK<?php echo number_format($payment->padmin_fee, 2); ?></td>
+                                <td>MK<?php echo number_format($payment->padmin_fee, 2); ?></td><td>MK<?php echo number_format(Payement_schedules_model::financed_fee_for_schedule($payment),2); ?></td>
                                 <td>MK<?php echo number_format($payment->ploan_cover, 2); ?></td>
                                 <td><strong>MK<?php echo number_format($payment->amount, 2); ?></strong></td>
                                 <td class="text-success">MK<?php echo number_format($payment->paid_amount, 2); ?></td>
@@ -1418,10 +1422,6 @@ function updateBatchAllocationTotals() {
     $('.batch-member-amount').each(function() {
         var currentAmount = parseBatchAmount($(this).val());
         var outstanding = parseBatchAmount($(this).data('outstanding'));
-        if (currentAmount > outstanding + 0.01) {
-            hasExceededOutstanding = true;
-            exceededLoan = $(this).data('loan-number');
-        }
         allocated += currentAmount;
     });
 
@@ -1438,10 +1438,7 @@ function updateBatchAllocationTotals() {
     var alertBox = $('#batch-sum-alert');
     var canSubmit = true;
 
-    if (hasExceededOutstanding) {
-        alertBox.text('Amount entered for loan ' + exceededLoan + ' exceeds its outstanding balance.').show();
-        canSubmit = false;
-    } else if (totalDeposited <= 0) {
+    if (totalDeposited <= 0) {
         alertBox.text('Please enter the total deposited amount.').show();
         canSubmit = false;
     } else if (Math.abs(diff) > 0.01) {

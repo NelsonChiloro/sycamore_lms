@@ -1,0 +1,5 @@
+<?php
+defined('BASEPATH') OR exit('No direct script access allowed');
+// Copy to email.local.php on the TEST server and replace locally.
+// Prefer SYCAMORE_SMTP_PASSWORD in the PHP server environment when available.
+$config['smtp_pass'] = '';

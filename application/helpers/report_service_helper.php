@@ -1,14 +1,12 @@
 <?php defined('BASEPATH') OR exit('No direct script access allowed');
 
+// Change this URL when moving the report service. Node also reads this value.
+const REPORT_SERVICE_BASE_URL = 'http://localhost:4500';
+
 if (!function_exists('report_service_base_url')) {
     function report_service_base_url()
     {
-        $ci =& get_instance();
-        $configured_url = $ci->config->item('report_service_base_url');
-
-        if (!$configured_url) {
-            $configured_url = 'http://localhost:4500';
-        }
+        $configured_url = REPORT_SERVICE_BASE_URL;
 
         return rtrim($configured_url, '/');
     }

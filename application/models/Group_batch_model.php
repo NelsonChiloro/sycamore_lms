@@ -30,6 +30,7 @@ class Group_batch_model extends CI_Model
             'total_paid' => 0.0,
             'outstanding_balance' => 0.0,
             'total_interest' => 0.0,
+            'total_financed_fees' => 0.0,
             'total_penalties' => 0.0,
             'next_installment_due' => null,
             'next_installment_amount' => 0.0,
@@ -45,7 +46,6 @@ class Group_batch_model extends CI_Model
 
         $statuses = array();
         $earliest_due_ts = null;
-        $product_penalties = array();
 
         foreach ($loans as $loan) {
             $status = strtoupper(trim((string) $loan->loan_status));
@@ -66,22 +66,18 @@ class Group_batch_model extends CI_Model
             }
 
             $summary->active_count++;
-            $penalties_apply = true;
             $summary->total_principal += (float) $loan->loan_principal;
             $summary->total_interest += (float) ($loan->loan_interest_amount ?? 0);
 
             $payments = $this->Payement_schedules_model->get_all_by_id($loan->loan_id);
+            foreach($payments as $payment)$summary->total_financed_fees+=Payement_schedules_model::financed_fee_for_schedule($payment);
             $balance = $this->Payement_schedules_model->summarize_loan_balances(
                 $payments,
                 isset($loan->loan_amount_total) ? $loan->loan_amount_total : null
             );
 
             $summary->total_paid += (float) $balance->total_paid;
-            // Includes unpaid principal, interest, mandatory schedule fees and
-            // accrued penalties, net of every partial repayment already posted.
-            $applicable_penalties = $penalties_apply ? (float) ($balance->total_late_charges ?? 0) : 0.0;
-            $summary->outstanding_balance += (float) $balance->remaining_balance + $applicable_penalties;
-            $summary->total_penalties += $applicable_penalties;
+            $summary->outstanding_balance += (float)$balance->remaining_balance;
 
             $this->db->select('payment_schedule, amount, paid_amount, status, total_late_charge');
             $this->db->from('payement_schedules');
@@ -93,8 +89,7 @@ class Group_batch_model extends CI_Model
 
             if ($next && !empty($next->payment_schedule)) {
                 $due_ts = strtotime($next->payment_schedule);
-                $due_amount = max(0, (float) $next->amount - (float) $next->paid_amount)
-                    + ($penalties_apply ? (float) ($next->total_late_charge ?? 0) : 0.0);
+                $due_amount = max(0, (float) $next->amount - (float) $next->paid_amount);
                 if ($earliest_due_ts === null || $due_ts < $earliest_due_ts) {
                     $earliest_due_ts = $due_ts;
                     $summary->next_installment_due = $next->payment_schedule;
@@ -166,7 +161,7 @@ class Group_batch_model extends CI_Model
             $installment_date = '';
             if ($next) {
                 $installment_due = round(
-                    max(0, (float) $next->amount - (float) $next->paid_amount) + (float) ($next->total_late_charge ?? 0),
+                    max(0, (float) $next->amount - (float) $next->paid_amount),
                     2
                 );
                 $installment_date = $next->payment_schedule ?? '';

@@ -1,3 +1,5 @@
+**Retired:** Follow [removal instructions](20261123_REPORTS_AND_LATE_CHARGE_REMOVAL.md). The historical instructions below must not be used.
+
 # Late charge framework deployment
 
 ## Straight-line principal and financed-fee correction

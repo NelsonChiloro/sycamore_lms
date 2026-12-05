@@ -105,11 +105,7 @@ async function generateLoanPortfolioReport(options, reportId, reportTrackers) {
         let filterCount = 0;
         if (branch !== 'All') {
             const branchEsc = String(branch).replace(/'/g, "''");
-            sql += ` AND (
-                loan.branch = '${branchEsc}'
-                OR loan.branch IN (SELECT Code FROM branches WHERE id = '${branchEsc}')
-                OR loan.branch IN (SELECT BranchCode FROM branches WHERE id = '${branchEsc}')
-            )`;
+            sql += ` AND b.id = '${branchEsc}'`;
             filterCount++;
         }
         if (status !== 'All') {

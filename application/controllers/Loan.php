@@ -1002,8 +1002,7 @@ class Loan extends CI_Controller
 
     }
     function get_late_charg($id){
-        $this->load->model('Late_charges_model');
-        echo number_format($this->Late_charges_model->get_total_loan_late_charges((int)$id),2,'.','');
+        echo '0.00';
     }
     public function add(){
         $data['customers'] =$this->Individual_customers_model->get_all_active();
@@ -1858,12 +1857,10 @@ class Loan extends CI_Controller
                     return;
                 }
 
-                $this->load->model('Late_charges_model');
-                $this->Late_charges_model->refresh_loan($loan->loan_id, $proof);
                 $this->db->select('payment_number, total_late_charge');
                 $this->db->from('payement_schedules');
                 $this->db->where('loan_id', $loan->loan_id);
-                $this->db->group_start()->where('status !=', 'PAID')->or_where('total_late_charge >', 0)->group_end();
+                $this->db->where('status !=', 'PAID');
                 $this->db->order_by('payment_number', 'ASC');
                 $this->db->limit(1);
                 $next_payment = $this->db->get()->row();
@@ -1873,29 +1870,21 @@ class Loan extends CI_Controller
                     return;
                 }
 
-                $this->db->select('SUM(amount - paid_amount + total_late_charge) as outstanding');
+                $this->db->select('SUM(amount - paid_amount) as outstanding');
                 $this->db->from('payement_schedules');
                 $this->db->where('loan_id', $loan->loan_id);
-                $this->db->group_start()->where('status !=', 'PAID')->or_where('total_late_charge >', 0)->group_end();
+                $this->db->where('status !=', 'PAID');
                 $outstanding_row = $this->db->get()->row();
 
                 $outstanding = round((float)($outstanding_row ? $outstanding_row->outstanding : 0), 2);
                 $loan_amount = $clean_allocations[(int)$loan->loan_id];
-
-                if ($loan_amount > $outstanding + 0.01) {
-                    echo json_encode([
-                        'success' => false,
-                        'message' => 'Allocated amount for loan ' . $loan->loan_number . ' exceeds its outstanding balance.'
-                    ]);
-                    return;
-                }
 
                 $validated_loans[] = [
                     'loan_id' => (int)$loan->loan_id,
                     'loan_number' => $loan->loan_number,
                     'amount' => $loan_amount,
                     'payment_number' => (int)$next_payment->payment_number,
-                    'has_late_charges' => ((float)$next_payment->total_late_charge > 0)
+                    'has_late_charges' => false
                 ];
             }
 
@@ -2300,6 +2289,7 @@ class Loan extends CI_Controller
 
         if ($exist) {
             if($exist->method=="Straight line"){
+                $exist=$this->Loan_model->repayment_schedule_product($exist);
                 $principal = (($exist->processing_fees/100)*$this->input->get('amount'))+$this->input->get('amount');
                 $result = $this->calculate_amortization_weekly($principal,$this->input->get('loan_type'),$this->input->get('months'),$this->input->get('loan_date'));
                 $data['result'] = $result;
@@ -2329,6 +2319,7 @@ class Loan extends CI_Controller
     public function calculate_amortization_weekly($loan_amount, $product_id, $loan_term, $start_date) {
         // Calculate the total number of payments
         $loan = check_exist_in_table('loan_products','loan_product_id',$product_id);
+        $loan=$this->Loan_model->repayment_schedule_product($loan);
         $num_payments = $loan_term;
         $interest_rate =  $loan->interest ;
         // Calculate the weekly interest rate
@@ -2943,12 +2934,7 @@ class Loan extends CI_Controller
             if (!$locked || $locked->state !== 'Approved' || !$data_new || !empty($data_new->repair_completed_at)) {
                 throw new RuntimeException('This request is no longer awaiting execution or has already been applied.');
             }
-            $this->load->model('Late_charges_model');
-            // Repair the original schedules automatically before changing terms.
-            // Only recorded account dates are recovered; reference dates are not
-            // silently treated as verified effective payment dates.
-            $data_new->repair_result=$this->Late_charges_model->prepare_restructure(
-                $row->id,true,false,$row->approval_edits_id);
+
             $this->Loan_model->add_loan_edit($row->id,$data_new->loan_principal, $data_new->loan_period, $data_new->sy_loan_product, $data_new->loan_date,$data_new->sy_loan_customer,$data_new->customer_type,$data_new->loan_worthness_file,$data_new->narration,$data_new->sy_added_by, $selected_period_type);
             if (isset($data_new->branch) && get_by_id('branches', 'id', $data_new->branch)) {
                 $this->Loan_model->update($row->id, array('branch' => $data_new->branch));
@@ -3244,7 +3230,7 @@ class Loan extends CI_Controller
             $this->toaster->error('Error: ' . curl_error($ch));
             redirect(site_url('loan/balances'));
         } elseif ($http_code < 200 || $http_code >= 300) {
-            $this->toaster->error('Report service returned HTTP ' . $http_code . '. Ensure bulk_report is running on port 4500.');
+            $this->toaster->error('Report service returned HTTP ' . $http_code . '. Ensure bulk_report is running at the URL configured in report_service_helper.php.');
             redirect(site_url('loan/balances'));
         } else {
             $this->toaster->success('Outstanding Balances Report is being processed. You may continue with other tasks and check back on the Reports page for progress.');
@@ -3473,6 +3459,7 @@ class Loan extends CI_Controller
                         log_activity($logger);
                         $this->db->where('loan_id',$loan_number)->update('loan',array('paid_off'=>"YES"));
                         $this->toaster->success('Success, payment was successful');
+                if(is_array($r) && !empty($r['remaining_amount']))$this->toaster->warning('Unapplied repayment credit: MWK '.number_format($r['remaining_amount'],2).'. See the receipt and transaction history.');
                         redirect($_SERVER['HTTP_REFERER']);
                     } else {
                         $this->toaster->error('Error!, Sorry Payment failed');
@@ -3879,176 +3866,8 @@ class Loan extends CI_Controller
         }
     }
     public function pay_late_loan(){
-        $transid = "TXN.".date('Y').date('m').date('d').'.'.rand(100,999);
-        $loan_number = $this->input->post('loan_id');
-
-        $pay_number = $this->input->post('payment_number');
-
-        $lamount = $this->input->post('lamount');
-        $amount = $this->input->post('amount');
-        $recepientt = get_by_id('account','collection_account','Yes');
-        $sender = get_by_id('loan','loan_id',$loan_number);
-//     make deductions first
-        $get_sender_balance = get_by_id('account','account_number',$sender->loan_number);
-
-        $check_if_paid = $this->Transactions_model->get_by_loan($loan_number);
-        if(!empty($check_if_paid)){
-            $get_sender_balance2 = get_by_id('account','account_number',$sender->loan_number);
-
-            if($get_sender_balance2->balance >= $amount){
-
-                $this->Account_model->transfer_funds($sender->loan_number, $recepientt->account_number,$amount, $transid);
-                $result = $this->Payement_schedules_model->new_pay($loan_number,$pay_number,$amount);
-                $logger = array(
-
-                    'user_id' => $this->session->userdata('user_id'),
-                    'activity' => 'Paid a loan, loan ID:'.' '.$loan_number.' '.' payment number'.' '.$pay_number.
-                        ' '.'amount'.' '.$amount,
-                    'activity_cate' => 'loan_repayment'
-
-                );
-                log_activity($logger);
-                $data = array(
-                    'ref' => "GF.".date('Y').date('m').date('d').'.'.rand(100,999),
-                    'loan_id' => $this->input->post('loan_id',TRUE),
-                    'amount' => $amount,
-                    'transaction_type' => 2,
-                    'payment_number' =>  $this->input->post('payment_number'),
-                    'added_by' => $this->session->userdata('user_id')
-
-                );
-
-                $this->Transactions_model->insert($data);
-                $this->toaster->success('Success, payment was successful');
-                redirect($_SERVER['HTTP_REFERER']);
-            }
-            elseif($get_sender_balance2->balance > 0 && $get_sender_balance2->balance < $amount){
-                $topay_amount =  $get_sender_balance->balance;
-                $this->Account_model->transfer_funds($sender->loan_number, $recepientt->account_number,$topay_amount, $transid);
-                $result = $this->Payement_schedules_model->new_pay($loan_number,$pay_number,$topay_amount);
-                $logger = array(
-
-                    'user_id' => $this->session->userdata('user_id'),
-                    'activity' => 'Paid a loan, loan ID:'.' '.$loan_number.' '.' payment number'.' '.$pay_number.
-                        ' '.'amount'.' '.$topay_amount,
-                    'activity_cate' => 'loan_repayment'
-
-                );
-                log_activity($logger);
-                $data = array(
-                    'ref' => "GF.".date('Y').date('m').date('d').'.'.rand(100,999),
-                    'loan_id' => $this->input->post('loan_id',TRUE),
-                    'amount' => $topay_amount,
-                    'transaction_type' => 2,
-                    'payment_number' =>  $this->input->post('payment_number'),
-                    'added_by' => $this->session->userdata('user_id')
-
-                );
-
-                $this->Transactions_model->insert($data);
-                $this->toaster->success('Success, payment was successful');
-                redirect($_SERVER['HTTP_REFERER']);
-
-            }
-            else{
-                $this->toaster->error('Ops!, Sorry payment failed loan account  does not have enough funds');
-                redirect($_SERVER['HTTP_REFERER']);
-            }
-        }
-        else{
-            if($get_sender_balance->balance > $lamount){
-
-
-                $pay_late_first = $this->Account_model->transfer_funds($sender->loan_number, $recepientt->account_number,$lamount, $transid);
-
-
-                if($pay_late_first=='success'){
-
-                    $get_sender_balance2 = get_by_id('account','account_number',$sender->loan_number);
-
-
-                    if($get_sender_balance2->balance > $amount){
-
-                        $this->Account_model->transfer_funds($sender->loan_number, $recepientt->account_number,$amount, $transid);
-                        $result = $this->Payement_schedules_model->new_pay($loan_number,$pay_number,$amount);
-                        $logger = array(
-
-                            'user_id' => $this->session->userdata('user_id'),
-                            'activity' => 'Paid a loan, loan ID:'.' '.$loan_number.' '.' payment number'.' '.$pay_number.
-                                ' '.'amount'.' '.$amount,
-                            'activity_cate' => 'loan_repayment'
-
-                        );
-                        log_activity($logger);
-                        $data = array(
-                            'ref' => "GF.".date('Y').date('m').date('d').'.'.rand(100,999),
-                            'loan_id' => $this->input->post('loan_id',TRUE),
-                            'amount' => $amount,
-                            'transaction_type' => 2,
-                            'payment_number' =>  $this->input->post('payment_number'),
-                            'added_by' => $this->session->userdata('user_id')
-
-                        );
-
-                        $this->Transactions_model->insert($data);
-                        $this->toaster->success('Success, payment was successful');
-                        redirect($_SERVER['HTTP_REFERER']);
-                    }
-                    elseif($get_sender_balance2->balance > 0 && $get_sender_balance2->balance < $amount){
-
-                        $topay_amount =  $get_sender_balance2->balance;
-
-
-
-                        $this->Account_model->transfer_funds($sender->loan_number, $recepientt->account_number,$topay_amount, $transid);
-                        $result = $this->Payement_schedules_model->new_pay($loan_number,$pay_number,$topay_amount);
-                        $logger = array(
-
-                            'user_id' => $this->session->userdata('user_id'),
-                            'activity' => 'Paid a loan, loan ID:'.' '.$loan_number.' '.' payment number'.' '.$pay_number.
-                                ' '.'amount'.' '.$topay_amount,
-                            'activity_cate' => 'loan_repayment'
-
-                        );
-                        log_activity($logger);
-                        $data = array(
-                            'ref' => "GF.".date('Y').date('m').date('d').'.'.rand(100,999),
-                            'loan_id' => $this->input->post('loan_id',TRUE),
-                            'amount' => $topay_amount,
-                            'transaction_type' => 2,
-                            'payment_number' =>  $this->input->post('payment_number'),
-                            'added_by' => $this->session->userdata('user_id')
-
-                        );
-
-                        $this->Transactions_model->insert($data);
-                        $this->toaster->success('Success, payment was successful');
-                        redirect($_SERVER['HTTP_REFERER']);
-
-                    }
-                    else{
-                        $this->toaster->error('Ops!, Sorry payment failed loan account  does not have enough funds');
-                        redirect($_SERVER['HTTP_REFERER']);
-                    }
-
-
-                }else{
-                    $this->toaster->error('Ops!, Sorry payment failed');
-                    redirect($_SERVER['HTTP_REFERER']);
-                }
-
-            }
-            else{
-                $this->toaster->error('Ops!, Sorry late fee payment failed loan account  does not have enough funds');
-                redirect($_SERVER['HTTP_REFERER']);
-            }
-        }
-
-
+        show_error('Late-charge payments have been removed. Use the normal loan repayment form.',410);
     }
-
-
-
     function view($id){
         $row = $this->Loan_model->get_by_id($id);
 
@@ -4061,6 +3880,11 @@ class Loan extends CI_Controller
         $payments = $this->Payement_schedules_model->get_all_by_id($row->loan_id);
         $payments = $this->enrich_loan_payments_for_display($payments);
         $payment_balance = $this->build_loan_payment_balance_summary($payments, $row);
+        $payment_balance->unapplied_credit=null;
+        try {
+            $received=0;foreach($this->Payement_schedules_model->valid_contract_receipts($row->loan_id) as $receipt)$received+=(float)$receipt->amount;
+            $payment_balance->unapplied_credit=round(max(0,$received-$payment_balance->total_paid),2);
+        }catch(Throwable $error){log_message('error','Repayment credit requires review: '.$error->getMessage());}
 
         $customer_name = '';
         $preview_url   = '';
@@ -4666,7 +4490,7 @@ class Loan extends CI_Controller
     {
         $enriched = array();
         foreach ((array) $payments as $payment) {
-            $late_charge = (float) ($payment->total_late_charge ?? 0);
+            $late_charge = 0;
             $amount = (float) ($payment->amount ?? 0);
             $payment->total_late_charge = $late_charge;
             $payment->total_pay_amount = round($amount + $late_charge, 2);

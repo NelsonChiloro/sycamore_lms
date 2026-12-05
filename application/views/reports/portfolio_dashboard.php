@@ -1,7 +1,7 @@
 <?php
 $settings = isset($settings) ? $settings : get_by_id('settings','settings_id','1');
 $currency = isset($settings->currency) ? $settings->currency : 'K';
-$node_base_url = isset($node_base_url) ? rtrim($node_base_url, '/') : 'http://localhost:4500';
+$node_base_url = isset($node_base_url) ? rtrim($node_base_url, '/') : report_service_base_url();
 ?>
 
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Fraunces:wght@300;600;800&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">

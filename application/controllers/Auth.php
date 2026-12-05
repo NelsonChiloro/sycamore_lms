@@ -71,6 +71,28 @@ public function authenticate(){
 	}else{
 		$result = $this->User_access_model->login_user($this->input->post('username'),sha1($this->input->post('password')));
 		if(!empty($result)){
+            $this->session->sess_regenerate(true);
+            $this->session->set_userdata('staff_otp_pending', array(
+                'employee' => (int)$result['Employee'], 'username' => $result['AccessCode'],
+                'password_hash' => sha1($this->input->post('password')), 'started' => time()
+            ));
+            redirect('auth/otp');
+            return;
+
+		}else{
+			$this->toaster->error('error','Sorry username or password is not correct');
+			redirect('auth/index?error=1');
+		}
+	}
+
+}
+
+private function complete_login($result)
+{
+	$this->load->model('Sytem_date_model');
+	$this->load->model('Access_model');
+	$this->session->unset_userdata('staff_otp_pending');
+	$this->session->sess_regenerate(true);
 				$sdate =$this->Sytem_date_model->get_active();
 				$rand_id = rand(100, 9999);
 				$this->session->set_userdata('rand_id',$rand_id);
@@ -96,13 +118,62 @@ public function authenticate(){
 				log_activity($logger);
 				$this->toaster->success('Success you have logged in successfully');
 				redirect('admin/index');
+}
 
-		}else{
-			$this->toaster->error('error','Sorry username or password is not correct');
-			redirect('auth/index?error=1');
-		}
-	}
-
+public function otp()
+{
+    $this->ensure_session_loaded();
+    $pending = $this->session->userdata('staff_otp_pending');
+    if (!is_array($pending) || empty($pending['started']) || $pending['started'] < time()-900) {
+        $this->session->unset_userdata('staff_otp_pending');
+        redirect('auth/index'); return;
+    }
+    // Recheck account authorization and password after the first step.
+    $user = $this->User_access_model->login_user($pending['username'], $pending['password_hash']);
+    if (!$user || (int)$user['Employee'] !== $pending['employee']) {
+        $this->session->unset_userdata('staff_otp_pending');
+        redirect('auth/index'); return;
+    }
+    $this->load->model('Staff_otp_model');
+    $this->load->library('Staff_otp_delivery');
+    $error = ''; $message = '';
+    if (empty($pending['form_token'])) { $pending['form_token'] = bin2hex(random_bytes(32)); }
+    $ready = $this->Staff_otp_model->ready();
+    if (!$ready) { $error = 'Sign-in verification is not configured. Please contact the administrator.'; }
+    if ($ready && $this->input->method() === 'post') {
+        if (!hash_equals($pending['form_token'], (string)$this->input->post('form_token'))) {
+            show_error('Invalid verification request.', 403); return;
+        }
+        if ($this->input->post('action') === 'verify') {
+            if (!empty($pending['challenge']) && $this->Staff_otp_model->verify($pending['employee'], $pending['challenge'], trim((string)$this->input->post('code')))) {
+                $this->complete_login($user); return;
+            }
+            $error = 'The code is invalid or expired, or the attempt limit was reached. Request a new code or try signing in later.';
+        } else {
+            $channel = (string)$this->input->post('channel');
+            $available = $this->staff_otp_delivery->available($user);
+            if (empty($available[$channel])) { $error = 'This delivery method is unavailable. Please choose another or contact the administrator.'; }
+            else {
+                $code = (string)random_int(100000, 999999);
+                $challenge = bin2hex(random_bytes(32));
+                if (!$this->Staff_otp_model->issue($pending['employee'], $channel, $code, $challenge)) {
+                    $error = 'Please wait at least one minute between requests. A maximum of five codes is allowed in 15 minutes.';
+                } else {
+                    unset($pending['challenge']);
+                    if ($this->staff_otp_delivery->send($channel, $user, $code)) {
+                        $pending['challenge'] = $challenge;
+                        $pending['channel'] = $channel;
+                        $message = 'Code sent by ' . ($channel === 'whatsapp' ? 'WhatsApp' : $channel) . '. It expires in ten minutes.';
+                    } else {
+                        $this->Staff_otp_model->invalidate($challenge);
+                        $error = 'The code could not be sent. Try another method or contact the administrator.';
+                    }
+                }
+            }
+        }
+    }
+    $this->session->set_userdata('staff_otp_pending', $pending);
+    $this->load->view('staff_otp', array('pending' => $pending, 'available' => $this->staff_otp_delivery->available($user), 'error' => $error, 'message' => $message, 'ready' => $ready));
 }
 
 public function forgot_password()
@@ -237,32 +308,8 @@ private function valid_password_reset_token($token)
 
 private function send_password_reset_email($to, $recipientName, $message)
 {
-	$settings = get_by_id('settings', 'settings_id', '1');
-	if (!$settings || empty($settings->email_host) || empty($settings->email_user)) {
-		return false;
-	}
-	$config = array(
-		'protocol' => $settings->protocal ?: 'smtp',
-		'smtp_host' => $settings->email_host,
-		'smtp_port' => $settings->email_port,
-		'smtp_user' => $settings->email_user,
-		'smtp_pass' => $settings->email_pass,
-		'smtp_crypto' => ((string) $settings->email_port === '465') ? 'ssl' : 'tls',
-		'mailtype' => 'html',
-		'charset' => 'utf-8',
-		'smtp_timeout' => 15,
-		'newline' => "\r\n",
-		'crlf' => "\r\n",
-	);
-	$this->load->library('email', $config);
-	$this->email->from($settings->email_user, $settings->company_name);
-	$this->email->to($to);
-	$this->email->subject('Password reset');
-	$this->email->message('<p>Hello ' . htmlspecialchars($recipientName, ENT_QUOTES, 'UTF-8') . ',</p>' . $message);
-	$sent = (bool) $this->email->send();
-	if (!$sent) {
-		log_message('error', 'SMTP password reset failure: ' . strip_tags($this->email->print_debugger(array('headers'))));
-	}
-	return $sent;
+    $this->load->library('Staff_otp_delivery');
+    return $this->staff_otp_delivery->email($to, 'Password reset',
+        '<p>Hello ' . htmlspecialchars($recipientName, ENT_QUOTES, 'UTF-8') . ',</p>' . $message);
 }
 }

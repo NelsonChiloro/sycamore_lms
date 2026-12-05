@@ -1,8 +1,10 @@
 <?php
 // Uses only the disposable charge_framework_test database and existing bootstrap.
-require __DIR__.'/late_charge_integration_test.php';
+require __DIR__.'/contract_payment_bootstrap.php';
+$ci->Payement_schedules_model=$model=new Payement_schedules_model();
 require APPPATH.'models/Account_model.php';
 require APPPATH.'models/Transactions_model.php';
+class CI_Controller extends CI_Model {}
 require APPPATH.'controllers/Loan.php';
 check($ci->db->database==='charge_framework_test','Unsafe test database');
 $ci->db->query('CREATE TABLE IF NOT EXISTS account (account_id INT AUTO_INCREMENT PRIMARY KEY,account_number VARCHAR(200),balance DECIMAL(18,2)) ENGINE=InnoDB');
@@ -77,13 +79,6 @@ try {
     $id=990024;$account='FIXTURE-7622';
     $ci->db->insert('loan',array('loan_id'=>$id,'loan_number'=>$account,'loan_status'=>'ACTIVE',
         'loan_date'=>'2026-04-24','loan_principal'=>1000000,'loan_amount_total'=>1435759.38,'next_payment_id'=>1));
-    $old_terms=array('loan_date'=>'2026-05-11','loan_principal'=>'1000000.00','loan_period'=>'6','loan_product'=>'Mizu');
-    $corrected_terms=$old_terms;$corrected_terms['loan_date']='2026-04-24';
-    $ci->db->insert('approval_edits',array('id'=>(string)$id,'state'=>'Approved','type'=>'Loan edit',
-        'old_info'=>json_encode($old_terms),'new_info'=>json_encode($corrected_terms)));
-    $correction_id=$ci->db->insert_id();
-    $ci->db->insert('approval_edits',array('id'=>(string)$id,'state'=>'Approved','type'=>'Loan edit',
-        'old_info'=>json_encode($corrected_terms),'new_info'=>json_encode($corrected_terms)));
     $due=array('2026-05-31','2026-06-30','2026-07-31','2026-08-31','2026-09-30','2026-10-31');
     $principal=array(126376.56,140277.99,155708.56,172836.51,191848.52,212951.86);
     $interest=array(47916.67,42229.72,35917.21,28910.33,21132.68,12499.50);
@@ -108,80 +103,21 @@ try {
     $ci->db->insert('transactions',array('loan_id'=>$id,'payment_number'=>0,'ref'=>'GF.FIXTURE','amount'=>60000,'transaction_type'=>1,'date_stamp'=>'2026-05-11'));
     $receipts=$ci->db->where('loan_id',$id)->where('transaction_type',1)->order_by('transaction_id')->get('transactions')->result_array();
     $account_ledger=$ci->db->where('account_number',$account)->get('transaction')->result_array();
-    $preview=$charges->prepare_restructure($id,false);
-    check(!$ci->db->where('loan_id',$id)->count_all_results('loan_payment_components'),'Preview left allocations');
-    $first=$charges->prepare_restructure($id,true);
-    money($first['contract_payments'],1196466.15,'Historical contract receipts were diverted to penalties');
-    money($first['remaining_contract_balance'],239293.23,'Wrong remaining contract balance');
-    $audit=json_decode($ci->db->where('loan_id',$id)->order_by('id','DESC')->get('loan_penalty_reconstructions')->row()->audit_json,true);
-    check($audit['report']['retroactive_date_corrections'][0]['approval_edits_id']===$correction_id,'Retroactive correction not audited');
-    money($first['contract_payments']+$ci->db->select_sum('amount')->where('loan_id',$id)->where('component','penalty')->get('loan_payment_components')->row()->amount,1196466.15,'Five receipts counted exactly once');
-    check($receipts===$ci->db->where('loan_id',$id)->where('transaction_type',1)->order_by('transaction_id')->get('transactions')->result_array(),'Original receipts changed');
-    check($account_ledger===$ci->db->where('account_number',$account)->get('transaction')->result_array(),'Rebuild changed internal fee ledger');
-    $schedules=$ci->db->where('loan_id',$id)->order_by('payment_number')->get('payement_schedules')->result();
-    foreach($schedules as $index=>$row) {
-        money($row->paid_amount,$index<5?239293.23:0,'Exact paid installment amount');
-        check($row->status===($index<5?'PAID':'NOT PAID'),'Wrong paid/zero-paid status');
-    }
-    foreach($schedules as $row) if ((float)$row->paid_amount===0.0) check($row->status==='NOT PAID' && $row->partial_paid==='NO','Zero-paid installment incorrectly partial');
-    $allocation_count=$ci->db->where('loan_id',$id)->where_in('transaction_type',array(2,3))->count_all_results('transactions');
-    $again=$charges->prepare_restructure($id,true);
-    money($again['contract_payments'],$first['contract_payments'],'Repeated rebuild contract changed');
-    money($again['outstanding_penalties'],$first['outstanding_penalties'],'Repeated rebuild penalty changed');
-    check($allocation_count===$ci->db->where('loan_id',$id)->where_in('transaction_type',array(2,3))->count_all_results('transactions'),'Repeated rebuild duplicated allocations');
-    // Emulate the prior bad rebuild: it manufactured penalty allocations from
-    // contract receipts. The earliest audit must recover their original split.
-    $ci->db->insert('transactions',array('loan_id'=>$id,'payment_number'=>1,'ref'=>'ACTUAL-FIXTURE-2026-07-30',
-        'amount'=>60000,'transaction_type'=>2,'description'=>'charge_policy_v1','date_stamp'=>'2026-07-30 10:15:00'));
-    $ci->db->where('loan_id',$id)->update('loan_charge_state',array('penalty_accrued'=>999999));
-    $recovered=$charges->prepare_restructure($id,true);
-    money($recovered['contract_payments'],1196466.15,'Previous rebuild diversion was not recovered');
-    money($recovered['remaining_contract_balance'],239293.23,'Previous bad rebuild left inflated contract balance');
-    money($recovered['outstanding_penalties'],$first['outstanding_penalties'],'Previous rebuild penalties were reused as genuine charges');
-    $repaired=$model->repair_loan_payment_state($id);
-    check(!isset($repaired['error']),json_encode($repaired));
-    money($repaired['applied'],1196466.15,'Post-generator repair lost contract cash');
-    $after_repair=$ci->db->where('loan_id',$id)->order_by('payment_number')->get('payement_schedules')->result();
-    foreach($after_repair as $index=>$row) check($row->status===($index<5?'PAID':'NOT PAID'),'Post-generator repair reopened a settled installment');
-    money($after_repair[4]->loan_balance,212951.86,'Rounding changed principal outstanding');
-    check($receipts===$ci->db->where('loan_id',$id)->where('transaction_type',1)->order_by('transaction_id')->get('transactions')->result_array(),'Recovery altered original receipts');
-    $ci->db->where('loan_id',$id)->update('loan',array('loan_date'=>'2026-05-11'));
-    $failed=false;try{$charges->prepare_restructure($id,false);}catch(Throwable $e){$failed=true;}
-    check($failed,'Unapplied date correction accepted');
-    $ci->db->where('loan_id',$id)->update('loan',array('loan_date'=>'2026-04-24'));
-    $states=array();foreach($schedules as $row){$row->paid_amount=0;$states[$row->payment_number]=array_merge(Loan_charge_policy::seed($row),array('penalty_base'=>0,'penalty_accrued'=>0,'penalty_paid'=>0));}
-    foreach($cash as $date=>$amount){$allocation=Loan_charge_policy::allocate($schedules,$states,$amount,$date,false);$states=$allocation['states'];}
-    $paid=0;foreach($states as $state)foreach(Loan_charge_policy::$components as $component=>$field)$paid+=$state['paid_'.$component];
-    money(1435759.38-$paid,239293.23,'Contract-only remaining installment');
-    $expected_schedules=$ci->db->where('loan_id',$id)->order_by('payment_number')->get('payement_schedules')->result();
-    $ci->db->insert('transactions',array('loan_id'=>$id,'payment_number'=>1,'ref'=>'UNVERIFIED-ALLOCATION','amount'=>100,'transaction_type'=>3,'date_stamp'=>'2026-10-23'));
-    $failed=false;try{$charges->prepare_restructure($id,true);}catch(Throwable $e){$failed=true;}
-    check($failed,'Unverified legacy allocation accepted');
-    $ci->db->where('loan_id',$id)->where('ref','UNVERIFIED-ALLOCATION')->delete('transactions');
-    $duplicate=$receipts[0];unset($duplicate['transaction_id']);
-    $ci->db->insert('transactions',$duplicate);
-    $failed=false;try{$charges->prepare_restructure($id,true);}catch(Throwable $e){$failed=true;}
-    check($failed,'Duplicate receipt was counted');
+    $first=$model->repair_loan_payment_state($id);
+    check(!isset($first['error']),json_encode($first));
+    money($first['applied'],1196466.15,'Five receipts counted once');
+    money($first['total_schedule_amount']-$first['applied'],239293.23,'Correct contract balance');
     $after=$ci->db->where('loan_id',$id)->order_by('payment_number')->get('payement_schedules')->result();
-    foreach($after as $n=>$row) money($row->paid_amount,$expected_schedules[$n]->paid_amount,'Blocked rebuild changed schedule');
-    // Separately recorded penalty payments must survive contract repair.
-    $penalty_id=990026;
-    $ci->db->insert('loan',array('loan_id'=>$penalty_id,'loan_number'=>'RECORDED-PENALTY','loan_status'=>'ACTIVE','loan_principal'=>100,'loan_amount_total'=>100));
-    $ci->db->insert('payement_schedules',array('loan_id'=>$penalty_id,'payment_number'=>1,'payment_schedule'=>'2023-01-01',
-        'amount'=>100,'principal'=>100,'interest'=>0,'padmin_fee'=>0,'ploan_cover'=>0,'paid_amount'=>100,'total_late_charge'=>30));
-    $ci->db->insert('loan_charge_state',array('loan_id'=>$penalty_id,'payment_number'=>1,'paid_principal'=>100,
-        'penalty_base'=>50,'penalty_paid'=>20,'accrued_through'=>date('Y-m-d')));
-    foreach(array(1=>120,2=>20,3=>100) as $type=>$amount) $ci->db->insert('transactions',array(
-        'loan_id'=>$penalty_id,'payment_number'=>1,'ref'=>'GENUINE-PENALTY-RECEIPT','transaction_type'=>$type,'amount'=>$amount,'date_stamp'=>'2026-10-22 12:00:00'));
-    $preserved=$charges->prepare_restructure($penalty_id,true);
-    money($preserved['contract_payments'],100,'Recorded penalty cash counted as contract');
-    money($preserved['outstanding_penalties'],30,'Existing posted penalty balance changed');
-    $preserved_again=$charges->prepare_restructure($penalty_id,true);
-    money($preserved_again['outstanding_penalties'],30,'Recorded penalty counted twice on repeat');
-    echo "PASS: five verified payments, receipt precedence, missing allocations, internal-fee exclusion, preview rollback, preserved receipts/ledger, zero-paid status, repeatability and ambiguous-history guard.\n";
+    foreach($after as $row)if((float)$row->paid_amount===0.0)check($row->status==='NOT PAID' && $row->partial_paid==='NO','Zero-paid installment incorrectly partial');
+    $again=$model->repair_loan_payment_state($id);money($again['applied'],$first['applied'],'Repeated rebuild changed payments');
+    check($receipts===$ci->db->where('loan_id',$id)->where('transaction_type',1)->order_by('transaction_id')->get('transactions')->result_array(),'Receipt records changed');
+    check($account_ledger===$ci->db->where('account_number',$account)->get('transaction')->result_array(),'Account ledger changed');
+    $duplicate=$receipts[0];unset($duplicate['transaction_id']);$ci->db->insert('transactions',$duplicate);
+    check(isset($model->repair_loan_payment_state($id)['error']),'Duplicate receipt accepted');
+    echo "PASS: five receipts, 239293.23 remaining, internal-fee exclusion, zero-paid status, receipt/ledger preservation, duplicate guard and repeat rebuild.\n";
 } finally {
     $ci->db->where('id','990024')->where('type','Loan edit')->delete('approval_edits');
-    foreach(array('loan_penalty_reconstructions','loan_history_date_repairs','loan_payment_components','loan_charge_state','transactions','payement_schedules','loan') as $table) {
+    foreach(array('transactions','payement_schedules','loan') as $table) {
         $ci->db->where_in('loan_id',array(990020,990021,990022,990023,990024,990025,990026))->delete($table);
     }
     $ci->db->where('loan_product_id',990020)->delete('loan_products');

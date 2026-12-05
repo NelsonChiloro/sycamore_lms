@@ -17,3 +17,9 @@ same_money(array_sum(array_column($rows,'amount')),1200.05,'Contract rounding');
 $blocked=false;try{$model->straight_schedule_components(1000,900,0,3);}catch(RuntimeException $e){$blocked=true;}
 if(!$blocked)throw new RuntimeException('Invalid contract accepted');
 echo "PASS: principal/fee separation, exact contract total, component rounding and final principal balance.\n";
+
+$rows=$model->straight_schedule_components(300000,400873.85,0,8,true);
+same_money(array_sum(array_column($rows,'principal')),300000,'Z2W principal preserved');
+same_money(array_sum(array_column($rows,'padmin_fee')),0,'Z2W admin stays zero');
+same_money(array_sum(array_column($rows,'financed_fee')),100873.85,'Z2W configured fees preserved');
+same_money(array_sum(array_column($rows,'amount')),400873.85,'Z2W complete repayment conserved');

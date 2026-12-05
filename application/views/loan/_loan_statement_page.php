@@ -8,7 +8,6 @@ $batch_label = !empty($batch_label) ? $batch_label : '';
 $statement_contract_due=0;$statement_penalties=0;$statement_paid=0;
 foreach($payments as $schedule) {
     $statement_contract_due+=max(0,(float)$schedule->amount-(float)$schedule->paid_amount);
-    $statement_penalties+=max(0,(float)($schedule->total_late_charge??0));
     $statement_paid+=(float)$schedule->paid_amount;
 }
 ?>
@@ -52,7 +51,6 @@ table.loan-schedule-report th, table.loan-schedule-report td { font-size: 9px !i
                         <tr><td>Principal + Interest and Charges:</td><td><strong><?php echo $settings->currency ?><?php echo number_format($loan_amount_total, 2); ?></strong></td></tr>
                         <tr><td>Contract Payments:</td><td><strong><?php echo $settings->currency ?><?php echo number_format($statement_paid,2); ?></strong></td></tr>
                         <tr><td>Remaining Contract Balance:</td><td><strong><?php echo $settings->currency ?><?php echo number_format($statement_contract_due,2); ?></strong></td></tr>
-                        <tr><td>Late Charges Outstanding:</td><td><strong><?php echo $settings->currency ?><?php echo number_format($statement_penalties,2); ?></strong></td></tr>
                         <tr><td>Total Outstanding:</td><td><strong><?php echo $settings->currency ?><?php echo number_format($statement_contract_due+$statement_penalties,2); ?></strong></td></tr>
                         <tr><td>Loan product:</td><td><strong><?php echo htmlspecialchars($product_name); ?></strong></td></tr>
                         <tr><td>Branch:</td><td><strong><?php echo htmlspecialchars($branch_name); ?></strong></td></tr>
@@ -89,7 +87,6 @@ table.loan-schedule-report th, table.loan-schedule-report td { font-size: 9px !i
                 <th>Date Due</th>
                 <th><?php echo ($period_type == '2 Weeks') ? 'Principal + Other Charges' : 'Principal'; ?>(<?php echo $settings->currency ?>)</th>
                 <th>Interest + Charges(<?php echo $settings->currency ?>)</th>
-                <th>Late Charges(<?php echo $settings->currency ?>)</th>
                 <th>Amount Due(<?php echo $settings->currency ?>)</th>
                 <th>Amount Paid(<?php echo $settings->currency ?>)</th>
                 <th>Remaining Balance(<?php echo $settings->currency ?>)</th>
@@ -117,9 +114,8 @@ table.loan-schedule-report th, table.loan-schedule-report td { font-size: 9px !i
                     <td <?php echo $css; ?>><?php echo (int) $p->payment_number; ?></td>
                     <td <?php echo $css; ?>><?php echo htmlspecialchars($p->payment_schedule); ?></td>
                     <td <?php echo $css; ?>><?php echo number_format($p->principal, 2); ?></td>
-                    <td <?php echo $css; ?>><?php echo number_format($p->interest, 2); ?></td>
-                    <td <?php echo $css; ?>><?php echo number_format((float)($p->total_late_charge??0),2); ?></td>
-                    <td <?php echo $css; ?>><?php echo number_format($p->amount+(float)($p->total_late_charge??0), 2); ?></td>
+                    <td <?php echo $css; ?>><?php echo number_format(max(0,$p->amount-$p->principal), 2); ?></td>
+                    <td <?php echo $css; ?>><?php echo number_format($p->amount, 2); ?></td>
                     <td <?php echo $css; ?>><?php echo number_format($p->paid_amount, 2); ?></td>
                     <td <?php echo $css; ?>><?php echo number_format($p->contract_balance, 2); ?></td>
                     <td <?php echo $css; ?>><?php echo number_format($outstanding_balance, 2); ?></td>

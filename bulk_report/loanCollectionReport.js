@@ -92,12 +92,8 @@ async function getCollectionsData(branch, loanOfficer, supervisor, fromDate, toD
     whereConditions.push("l.disbursed = 'Yes'");
 
     if (branch !== 'All') {
-        whereConditions.push(`(
-            l.branch = ?
-            OR l.branch IN (SELECT Code FROM branches WHERE id = ?)
-            OR l.branch IN (SELECT BranchCode FROM branches WHERE id = ?)
-        )`);
-        params.push(branch, branch, branch);
+        whereConditions.push('b.id = ?');
+        params.push(branch);
     }
 
     if (supervisor && supervisor !== 'All') {

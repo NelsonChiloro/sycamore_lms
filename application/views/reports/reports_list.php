@@ -29,6 +29,8 @@
                     <option value="DAILY_PAR_PRINCIPAL_BALANCE">Daily Principal Balance PAR Report</option>
                     <option value="PAR_PRINCIPAL_BALANCE">Manual Principal Balance PAR Report</option>
                     <option value="RISK_RECOVERY_REPORT">Risk Recovery Report</option>
+                    <option value="RBM_ASSET_CLASSIFICATION">RBM Asset Classification</option>
+                    <option value="IFRS9_STAGE3_CLASSIFICATION">IFRS 9: Stage 3 Classification</option>
                 </select>
             </div>
         </div>
@@ -64,14 +66,18 @@
                 } elseif ($reportTypeDisplay === 'DAILY_DETAILED_PORTFOLIO') {
                     $reportTypeDisplay = 'DAILY_LOAN_BOOK';
                 }
-                $reportFailed=$reports->status==='failed' || ($reports->report_type==='RISK_RECOVERY_REPORT'
+                $reportFailed=$reports->status==='failed' || (in_array($reports->report_type,array('RISK_RECOVERY_REPORT','RBM_ASSET_CLASSIFICATION','IFRS9_STAGE3_CLASSIFICATION'),true)
                     && $reports->status!=='completed' && !empty($reports->completed_time)
                     && strpos($reports->completed_time,'0000-00-00')!==0);
                 ?>
                 <tr>
 			<td width="80px" style="white-space: nowrap;"><?php echo ++$start ?></td>
                     <td style="word-break: break-word;"><?php echo htmlspecialchars($reportTypeDisplay, ENT_QUOTES, 'UTF-8'); ?></td>
-                    <td><?php if($reportFailed){echo '<span class="text-danger">Failed — please generate again. If it repeats, check the report-service log.</span>';}elseif($reports->status=='completed'){echo "<font color='green'>Complete</font>";}else{ echo "<font color='red'>In Progress</font>";} ?></td>
+                    <td><?php if($reportFailed){echo '<span class="text-danger">Failed — please generate again. If it repeats, check the report-service log.</span>';
+                        if(!empty($reports->error_message) && in_array(strtoupper((string)$this->session->userdata('RoleName')),array('SUPER ADMIN','ICT OFFICER'),true)) {
+                            echo '<details><summary>Failure details</summary><code>'.htmlspecialchars($reports->error_message,ENT_QUOTES,'UTF-8').'</code></details>';
+                        }
+                    }elseif($reports->status=='completed'){echo "<font color='green'>Complete</font>";}else{ echo "<font color='red'>In Progress</font>";} ?></td>
                     <td style="min-width: 150px;"><div class="progress">
                             <div class="progress-bar" role="progressbar" style="width: <?php echo $reports->percentage ?>%;" aria-valuenow="<?php echo $reports->percentage ?>" aria-valuemin="0" aria-valuemax="100">
 

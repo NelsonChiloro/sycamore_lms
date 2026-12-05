@@ -15,6 +15,7 @@ const { generateUpcomingInstallmentReport } = require('./upcomingInstallmentRepo
 const { generateTransactionsReport } = require('./transactionsReport');
 const { generateTrackTransactionsReport } = require('./trackTransactionsReport');
 const { generateRBMClassificationReport } = require('./rbmClassificationReport');
+const { registerExposureClassificationRoute } = require('./exposureClassificationJob');
 const { generateArrearsReport } = require('./arrearsReport');
 const { generateRiskRecoveryReport } = require('./riskRecoveryReport');
 const { generateLoanDepositsReport } = require('./loanDepositsReport');
@@ -71,9 +72,9 @@ const {
 } = require('./databaseHelpers');
 
 const app = express();
-const port = Number(process.env.REPORT_PORT || 4500);
+const port = require('./reportServiceConfig').port;
 
-// Allow dashboard page (port 80) to call the report service API (port 4500).
+// Allow dashboard requests to the report service API.
 app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', process.env.REPORT_CORS_ORIGIN || '*');
     res.header('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
@@ -105,6 +106,10 @@ let reportTrackers  = {}; // Store the percentage for reports
 let hasNewData = false; // Flag to track if new data is available
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+registerExposureClassificationRoute(app, {
+    query, db, fs, moment, getReportPaths, reportTrackers,
+    resolveSupervisor: require('./databaseHelpers').getOfficerIdsUnderSupervisor
+});
 app.get('/', async (req, res) => {
 	// Acknowledge the request with a "processing" response
 	res.status(202).json({message: 'Welcome something is working.'});
@@ -3275,12 +3280,9 @@ app.post('/generate-report-risk-recovery', async (req, res) => {
         await query('UPDATE reports SET percentage = ? WHERE id = ?', [5, reportId]);
 
         const html = await generateRiskRecoveryReport({
-            risk_category: firstNonEmpty(req.body.risk_category) || '',
             officer: firstNonEmpty(req.body.officer) || '',
             branch: firstNonEmpty(req.body.branch) || '',
-            writeoff: req.body.writeoff === '0' || req.body.writeoff === 0
-                ? '0'
-                : (firstNonEmpty(req.body.writeoff) || ''),
+            recovery_status: firstNonEmpty(req.body.recovery_status) || 'all',
         }, reportId, reportTrackers, db);
 
         await fs.promises.writeFile(paths.filePath, html);
@@ -3306,8 +3308,10 @@ app.post('/generate-report-risk-recovery', async (req, res) => {
                 // Legacy schemas have neither status='failed' nor error_message.
                 // completed_time without 'completed' is a terminal failure marker;
                 // the report list recognizes it without a schema migration.
-                return query('UPDATE reports SET completed_time = ?, percentage = 0 WHERE id = ? AND status = ?',
-                    [new Date(), reportId, 'in progress']).catch(legacyError => {
+                return query('UPDATE reports SET completed_time = ?, percentage = 0, error_message = ? WHERE id = ? AND status = ?',
+                    [new Date(), error.message, reportId, 'in progress']).catch(() => query(
+                        'UPDATE reports SET completed_time = ?, percentage = 0 WHERE id = ? AND status = ?',
+                        [new Date(), reportId, 'in progress'])).catch(legacyError => {
                     console.error('Failed to save legacy Risk Recovery failure marker:', legacyError);
                 });
             });

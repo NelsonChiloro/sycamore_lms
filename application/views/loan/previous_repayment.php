@@ -188,7 +188,7 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
 								<td <?php echo $css; ?>>MK<?php  echo number_format($p->paid_amount,2)?></td>
 								<td <?php echo $css; ?>>MK<?php  echo number_format($p->loan_balance,2)?></td>
 								<td width="150" <?php echo $css; ?>><span style="color:<?php echo $p->status=='PAID' ? 'GREEN' : 'RED'?>"><?php echo $p->status.$xstatus; if($p->partial_paid=="YES"){echo "-<font color='green'>(Partial paid)</font>";}?></span></td>
-								<td <?php echo $css; ?> width="70"><?php if($xstatus !="") { ?> <a href="#" onclick="pay_due('<?php echo $p->loan_id; ?>','<?php echo $p->payment_number; ?>','<?php echo $p->amount; ?>','<?php echo $p->paid_amount; ?>')" class="btn-danger">Pay now</a><?php  } ?></td>
+								<td <?php echo $css; ?> width="70"><?php if($xstatus !="") { ?> <a href="<?php echo site_url('loan/view/'.$p->loan_id); ?>" class="btn-danger">View loan</a><?php  } ?></td>
 							</tr>
 							<?php
 						}
@@ -412,52 +412,6 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
 
 				</form>
 
-			</div>
-		</div>
-	</div>
-</div>
-
-<div aria-hidden="true" class="onboarding-modal modal fade" id="late_payment_modal" role="dialog" tabindex="-1">
-	<div class="modal-dialog modal-lg modal-centered" role="document">
-		<div class="modal-content text-center">
-			<span></span><button style="float: right;" aria-label="Close" class="close" data-dismiss="modal" type="button"><span class="close-label">Close</span><span class="anticon anticon-close"></span></button>
-			<div class="onboarding-content" style="padding: 1em;">
-				<h4 class="onboarding-title" >Late Payment Fee</h4>
-				<p style="color: red;">Are you sure you want to pay  loan  as below details?</p>
-				<table>
-					<tr>
-						<td style="text-align: right;padding-right: 10px;" width="150">Loan #</td>
-						<td><?php echo $loan_number ?></td>
-					</tr>
-					<tr>
-						<td style="text-align: right;padding-right: 10px;" width="150">Payment #</td>
-						<td id="spn"></td>
-					</tr>
-
-					<tr>
-						<td style="text-align: right;padding-right: 10px;">Payment amt</td>
-						<td id="slm"></td>
-					</tr>
-					<tr>
-						<td style="text-align: right;padding-right: 10px;">Payment Charge</td>
-						<td id="spc"></td>
-					</tr>
-
-
-				</table>
-				<form action="<?php echo base_url('loan/pay_late_loan')?>" class="form-row" method="POST" >
-
-					<div class="form-group col-lg-12" style="padding: 5em;">
-						<label for="date">To pay amount  </label>
-						<input type="text" name="loan_id" value="<?php echo $loan_id?>" hidden>
-						<input type="text" name="payment_number" id="pn" hidden required>
-						<label for="lm">Payment amount</label>
-						<input style="border: thin red solid;" type="text" class="form-control" id="lm" name="amount"  readonly required />
-						<label for="late_charge_amount">Late payment charge</label>
-						<input style="border: thin red solid;" type="text" class="form-control" id="late_charge_amount" name="lamount"  readonly required />
-					</div>
-					<button class="btn btn-sm btn-block btn-danger" type="submit">Submit Payment</button>
-				</form>
 			</div>
 		</div>
 	</div>

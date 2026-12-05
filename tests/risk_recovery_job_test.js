@@ -20,7 +20,7 @@ async function run(mode,legacy=false){
             if(sql.startsWith('INSERT')){Object.assign(row,params[0]);return {insertId:45};}
             updates.push(sql);
             if(sql.includes('SET percentage')){row.percentage=params[0];return {};}
-            if(sql.includes('SET completed_time')){row.completed_time=params[0];row.percentage=0;return {};}
+            if(sql.includes('SET completed_time')){if(sql.includes('error_message')&&legacy==='no-error')throw new Error('Unknown error_message column');row.completed_time=params[0];row.percentage=0;if(sql.includes('error_message'))row.error_message=params[1];return {};}
             const values=params[0];
             if(values.status==='failed' && legacy)throw new Error('Unknown error_message column / invalid enum');
             if(values.status==='completed' && mode==='complete')throw new Error('Completion update failed');
@@ -33,11 +33,11 @@ async function run(mode,legacy=false){
     assert.ok(accepted);assert.equal(active.size,0);assert.equal(Object.keys(context.reportTrackers).length,0);
     assert.ok(updates.some(sql=>sql.includes('SET percentage')),'Initial progress not persisted');
     if(mode==='ok'){assert.equal(row.status,'completed');assert.equal(row.percentage,100);assert.equal(files,1);assert.ok(row.download_link.includes('_45'));}
-    else if(legacy){assert.equal(row.status,'in progress');assert.ok(row.completed_time);assert.equal(row.percentage,0);}
+    else if(legacy){assert.equal(row.status,'in progress');assert.ok(row.completed_time);assert.equal(row.percentage,0);if(legacy==='enum-only')assert.ok(row.error_message);}
     else {assert.equal(row.status,'failed');assert.ok(row.completed_time);}
 }
 (async()=>{
     await run('ok');
-    for(const failure of ['query','write','complete']){await run(failure);await run(failure,true);}
+    for(const failure of ['query','write','complete']){await run(failure);await run(failure,'no-error');await run(failure,'enum-only');}
     console.log('PASS: actual Risk Recovery route completes, persists initial progress, handles query/write/completion errors on modern and legacy schemas, and always clears timers.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

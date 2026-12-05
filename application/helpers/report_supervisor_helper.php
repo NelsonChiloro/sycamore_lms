@@ -122,13 +122,20 @@ function report_load_relationship_supervisors()
 /**
  * Resolve branch name when loan.branch stores id, Code, or BranchCode.
  */
+function report_sql_resolved_branch_id($loan_alias = 'loan')
+{
+    $value="TRIM(CAST({$loan_alias}.branch AS CHAR))";
+    return "(SELECT rb.id FROM branches rb
+        WHERE CAST(rb.id AS CHAR)={$value}
+           OR NULLIF(TRIM(CAST(rb.Code AS CHAR)), '')={$value}
+           OR NULLIF(TRIM(CAST(rb.BranchCode AS CHAR)), '')={$value}
+        ORDER BY CASE WHEN CAST(rb.id AS CHAR)={$value} THEN 0
+                      WHEN TRIM(CAST(rb.Code AS CHAR))={$value} THEN 1 ELSE 2 END, rb.id LIMIT 1)";
+}
+
 function report_sql_loan_branch_display_expr($loan_alias = 'loan')
 {
-    return "(SELECT b.BranchName FROM branches b
-        WHERE b.id = {$loan_alias}.branch
-           OR b.Code = {$loan_alias}.branch
-           OR b.BranchCode = {$loan_alias}.branch
-        LIMIT 1) AS branch_display_name";
+    return '(SELECT b.BranchName FROM branches b WHERE b.id = '.report_sql_resolved_branch_id($loan_alias).') AS branch_display_name';
 }
 
 /**
@@ -141,10 +148,5 @@ function report_apply_loan_branch_value_filter($branch_value, $loan_alias = 'loa
     }
     $ci =& get_instance();
     $escaped = $ci->db->escape($branch_value);
-    $ci->db->where("(
-        {$loan_alias}.branch = {$escaped}
-        OR {$loan_alias}.branch IN (SELECT Code FROM branches WHERE Code = {$escaped} OR BranchCode = {$escaped} OR CAST(id AS CHAR) = {$escaped})
-        OR {$loan_alias}.branch IN (SELECT BranchCode FROM branches WHERE Code = {$escaped} OR BranchCode = {$escaped} OR CAST(id AS CHAR) = {$escaped})
-        OR {$loan_alias}.branch IN (SELECT CAST(id AS CHAR) FROM branches WHERE Code = {$escaped} OR BranchCode = {$escaped} OR CAST(id AS CHAR) = {$escaped})
-    )", null, false);
+    $ci->db->where(report_sql_resolved_branch_id($loan_alias).' = '.$escaped, null, false);
 }

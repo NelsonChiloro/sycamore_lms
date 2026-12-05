@@ -3,6 +3,8 @@
 if (!defined('BASEPATH'))
 	exit('No direct script access allowed');
 
+require_once __DIR__ . '/../helpers/loan_repayment_date_helper.php';
+
 class Loan_model extends CI_Model
 {
 
@@ -59,15 +61,21 @@ class Loan_model extends CI_Model
 	/**
 	 * Ensure schedule date is unique for this loan (prevents duplicate months - Issue 2)
 	 */
-	private function _ensure_schedule_date_unique($loan_id, $date) {
+	private function _ensure_schedule_date_unique($loan_id, $date, $loan) {
+		$date = $this->repayment_business_date($date, $loan);
 		$exists = $this->db->where('loan_id', $loan_id)->where('payment_schedule', $date)->count_all_results('payement_schedules');
 		while ($exists > 0) {
-			$date = date('Y-m-d', strtotime('+1 day', strtotime($date)));
-			if (date('N', strtotime($date)) == 7) $date = date('Y-m-d', strtotime('+1 day', strtotime($date)));
+			$date = $this->repayment_business_date(date('Y-m-d', strtotime('+1 day', strtotime($date))), $loan);
+
 			$exists = $this->db->where('loan_id', $loan_id)->where('payment_schedule', $date)->count_all_results('payement_schedules');
 		}
 		return $date;
 	}
+
+    private function repayment_business_date($date, $loan)
+    {
+        return loan_repayment_business_date($date, $loan->product_name ?? '');
+    }
 
     private function normalize_frequency_label($frequency)
     {
@@ -145,6 +153,25 @@ class Loan_model extends CI_Model
         }
 
         return (float)$normalized;
+    }
+
+    public function repayment_schedule_product($loan)
+    {
+        if (!$loan) return $loan;
+        $name=preg_replace('/[^A-Z0-9]/','',strtoupper((string)($loan->product_name??'')));
+        if (strtoupper(trim((string)($loan->product_code??'')))==='Z2W' || strpos($name,'ZITSAMBA2WEEKS')===0) {
+            $loan=clone $loan;
+            $loan->admin_fees=0;$loan->zero_admin_z2w=true;
+            // Keep configured financing charges; zero admin does not waive processing fees.
+        }
+        return $loan;
+    }
+
+    private function processing_inclusive_schedule_amount($principal, $existing_amount, $loan)
+    {
+        if (empty($loan->zero_admin_z2w)) return $existing_amount;
+        $principal=$this->normalize_numeric_value($principal);
+        return round($principal+round($principal*$this->loan_product_processing_fee_percent($loan)/100,2),2);
     }
 
     private function loan_product_processing_fee_percent($loan)
@@ -343,9 +370,9 @@ class Loan_model extends CI_Model
         $target_day = min($anchor_day, $days_in_month);
         $target->setDate((int)$target->format('Y'), (int)$target->format('m'), $target_day);
 
-        // Business rule: if anchored date is Sunday, move to Monday.
-        if ($target->format('N') === '7') {
-            $target->modify('+1 day');
+        // Roll only this installment forward when its anchor is on Sunday.
+        if ((int)$target->format('N') === 7) {
+            $target->modify('next monday');
         }
 
         return $target->format('Y-m-d');
@@ -578,6 +605,7 @@ class Loan_model extends CI_Model
         }
 
         return $this->is_nthambi_loan_product($loan)
+            || preg_replace('/[^A-Z0-9]/', '', $product_name) === 'MASAMBANOPROCESSINGFEE'
             || $product_id === 36
             || $product_code === 'ZPTBT'
             || strpos($product_name, 'ZIPATSO') !== false;
@@ -614,7 +642,7 @@ class Loan_model extends CI_Model
     {
         $payment_date = new DateTime($date);
         if ((int) $payment_date->format('N') === 7) {
-            $payment_date->modify('+1 day');
+            $payment_date->modify('next monday');
         }
 
         return $payment_date->format('Y-m-d');
@@ -687,7 +715,7 @@ class Loan_model extends CI_Model
         $remaining_principal = $terms['total_payment'];
 
         for ($ii = 1; $ii <= $terms['months']; $ii++) {
-            $schedule_date = $this->build_group_zitsamba_monthly_schedule_date($loan_date, $ii);
+            $schedule_date = $this->repayment_business_date($this->build_group_zitsamba_monthly_schedule_date($loan_date, $ii), $loan);
 
             if ($ii === $terms['months']) {
                 $principal_portion = $remaining_principal;
@@ -702,7 +730,7 @@ class Loan_model extends CI_Model
                 'customer' => $loan_customer,
                 'customer_type' => $customer_type,
                 'loan_id' => $id,
-                'payment_schedule' => $schedule_date,
+                'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
                 'payment_number' => $ii,
                 'amount' => $installment_amount,
                 'principal' => $principal_portion,
@@ -738,7 +766,8 @@ class Loan_model extends CI_Model
 
     private function rerun_group_zitsamba_monthly_flat_loan($amount, $months, $product_id, $loan_date, $loan_customer, $customer_type, $loan_number, $loan_id)
     {
-        $loan = $this->db->select('processing_fees')->from('loan_products')->where('loan_product_id', $product_id)->get()->row();
+        $loan = $this->db->select('processing_fees, product_name')->from('loan_products')->where('loan_product_id', $product_id)->get()->row();
+        $loan=$this->repayment_schedule_product($loan);
         $terms = $this->build_group_zitsamba_flat_terms($amount, $months, 32);
 
         $this->db->where($this->id, $loan_id)->update($this->table, array(
@@ -764,7 +793,7 @@ class Loan_model extends CI_Model
         $remaining_principal = $terms['total_payment'];
 
         for ($ii = 1; $ii <= $terms['months']; $ii++) {
-            $schedule_date = $this->build_group_zitsamba_monthly_schedule_date($loan_date, $ii);
+            $schedule_date = $this->repayment_business_date($this->build_group_zitsamba_monthly_schedule_date($loan_date, $ii), $loan);
 
             if ($ii === $terms['months']) {
                 $principal_portion = $remaining_principal;
@@ -778,7 +807,7 @@ class Loan_model extends CI_Model
             $schedule_payload = array(
                 'customer' => $loan_customer,
                 'customer_type' => $customer_type,
-                'payment_schedule' => $schedule_date,
+                'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
                 'amount' => $installment_amount,
                 'principal' => $principal_portion,
                 'interest' => 0,
@@ -844,7 +873,7 @@ class Loan_model extends CI_Model
             }
             $installment_amount = $principal_portion;
             $remaining_principal -= $principal_portion;
-            $schedule_date = $this->build_group_zitsamba_monthly_schedule_date($loan_date, $ii);
+            $schedule_date = $this->repayment_business_date($this->build_group_zitsamba_monthly_schedule_date($loan_date, $ii), $loan);
 
             $table .= '<tr class="table_info">';
             $table .= '<td>' . $ii . '</td>';
@@ -4537,6 +4566,7 @@ class Loan_model extends CI_Model
 		//get loan parameters
 		$this->db->where('loan_product_id', $loan_id);
 		$loan = $this->db->get('loan_products')->row();
+        $loan=$this->repayment_schedule_product($loan);
 
 		//divisor
 		switch ($loan->frequency) {
@@ -4607,6 +4637,7 @@ class Loan_model extends CI_Model
 		//get loan parameters
 		$this->db->where('loan_product_id', $loan_id);
 		$loan = $this->db->get('loan_products')->row();
+        $loan=$this->repayment_schedule_product($loan);
 
         if ($period_type_override !== null && trim((string) $period_type_override) !== '') {
             $loan->frequency = $this->normalize_frequency_label($period_type_override);
@@ -4816,13 +4847,13 @@ class Loan_model extends CI_Model
 					<th width="60" align="center"><b>Payment</b></th>
 					<th width="60" align="center"><b>Principal</b></th>
 					<th width="60" align="center"><b>Interest</b></th>
-					
+
 					<th width="60" align="center"><b>Admin Fee</b></th>
-				
+
 					<th width="60" align="center"><b>Loan cover</b></th>
-				
+
 					<th width="70" align="center"><b>Balance</b></th>
-				</tr>	
+				</tr>
 			';
 
 
@@ -4985,6 +5016,7 @@ class Loan_model extends CI_Model
 		//get loan parameters
 		$this->db->where('loan_product_id', $loan_id);
 		$loan = $this->db->get('loan_products')->row();
+        $loan=$this->repayment_schedule_product($loan);
 
 		//divisor
 		switch ($loan->frequency) {
@@ -5095,14 +5127,14 @@ class Loan_model extends CI_Model
 					<th width="60" align="center"><b>Payment</b></th>
 					<th width="60" align="center"><b>Principal</b></th>
 					<th width="60" align="center"><b>Interest</b></th>
-					
+
 					<th width="85" align="center"><b>Interest Paid</b></th>
 					<th width="60" align="center"><b>Admin Fee</b></th>
 					<th width="60" align="center"><b>Admin Fee Paid</b></th>
 						<th width="60" align="center"><b>Loan cover</b></th>
 					<th width="60" align="center"><b>Lona cover Paid</b></th>
 					<th width="70" align="center"><b>Balance</b></th>
-				</tr>	
+				</tr>
 			';
 
 
@@ -5177,7 +5209,7 @@ class Loan_model extends CI_Model
 
 	}
     /** Split the stored contract into actual principal, interest and financed fees. */
-    public function straight_schedule_components($principal,$contract_total,$interest_total,$terms) {
+    public function straight_schedule_components($principal,$contract_total,$interest_total,$terms,$separate_financed_fee=false) {
         $terms=(int)$terms;
         $principal_cents=(int)round($principal*100);
         $interest_cents=(int)round($interest_total*100);
@@ -5189,7 +5221,7 @@ class Loan_model extends CI_Model
             $i=(int)floor($interest_cents*$n/$terms)-(int)floor($interest_cents*($n-1)/$terms);
             $f=(int)floor($fee_cents*$n/$terms)-(int)floor($fee_cents*($n-1)/$terms);
             $balance-=$p;
-            $result[$n]=array('principal'=>$p/100,'interest'=>$i/100,'padmin_fee'=>$f/100,
+            $result[$n]=array('principal'=>$p/100,'interest'=>$i/100,'padmin_fee'=>$separate_financed_fee?0:$f/100,'financed_fee'=>$separate_financed_fee?$f/100:0,
                 'amount'=>($p+$i+$f)/100,'loan_balance'=>$balance/100);
         }
         return $result;
@@ -5207,6 +5239,8 @@ class Loan_model extends CI_Model
 
         // Calculate the total number of payments
         $loan = check_exist_in_table('loan_products','loan_product_id',$product_id);
+        $loan=$this->repayment_schedule_product($loan);
+        $loan_amount=$this->processing_inclusive_schedule_amount($principal,$loan_amount,$loan);
         $num_payments = $loan_term;
         $interest_rate =  $loan->interest ;
         $processing_fee_percent = $this->loan_product_processing_fee_percent($loan);
@@ -5227,10 +5261,10 @@ class Loan_model extends CI_Model
         $processing_rate_weekely = ($processing_fee_percent / 100) / $periods_per_year;
 
         // Calculate the total processing fee amount
-        $payment_amount_processing_fee = $loan_amount * $processing_rate_weekely;
+        $payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_weekely;
 //		calulate weely addend
         $weekly_addend = $payment_amount_processing_fee / $loan_term;
-        $payment_amount_processing_fee = $loan_amount * $processing_rate_weekely;
+        $payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_weekely;
         // Calculate the payment amount
         $payment_amount = $loan_amount / $num_payments;
 
@@ -5265,7 +5299,7 @@ class Loan_model extends CI_Model
 
         //$monthly_payment = $amount*($i/12)*pow((1+$i/12),$months)/(pow((1+$i/12),$months)-1);
 
-        $schedule_components = $this->straight_schedule_components($principal, $loan_amount+$total_interest_amount+$payment_amount_processing_fee, $total_interest_amount, $num_payments);
+        $schedule_components = $this->straight_schedule_components($principal, $loan_amount+$total_interest_amount+$payment_amount_processing_fee, $total_interest_amount, $num_payments, !empty($loan->zero_admin_z2w));
         $data = array(
 
             'loan_product' => $product_id,
@@ -5281,7 +5315,7 @@ class Loan_model extends CI_Model
             'loan_interest' => $loan->interest,
             'loan_interest_amount' => $total_interest_amount,
             'admin_fee' => $loan->admin_fees,
-            'admin_fees_amount' => round($loan_amount+$payment_amount_processing_fee-$principal,2),
+            'admin_fees_amount' => !empty($loan->zero_admin_z2w)?0:round($loan_amount+$payment_amount_processing_fee-$principal,2),
             'loan_cover' => $loan->loan_cover,
             'loan_cover_amount' => 0,
             'loan_amount_total' => round($loan_amount+$total_interest_amount+$payment_amount_processing_fee,2),
@@ -5303,9 +5337,7 @@ class Loan_model extends CI_Model
             if ($use_zitsamba_biweekly) {
                 $schedule_date = $this->build_zitsamba_biweekly_schedule_date($start_date, $i);
             } else {
-                if ($frequency !== 'Monthly' && $payment_date->format('N') >= 6) {
-                    $payment_date->modify('next monday');
-                }
+
                 $schedule_date = $payment_date->format('Y-m-d');
             }
 
@@ -5343,7 +5375,7 @@ class Loan_model extends CI_Model
                     'customer' => $loan_customer,
                     'customer_type' => $customer_type,
                     'loan_id' => $id,
-                    'payment_schedule' => $schedule_date,
+                    'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
                     'payment_number' => $i,
                     'amount' => $installment_amount,
                     'principal' => $principal_payment,
@@ -5388,6 +5420,8 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
   // Get loan product details
   $loan = check_exist_in_table('loan_products', 'loan_product_id', $product_id);
+        $loan=$this->repayment_schedule_product($loan);
+        $loan_amount=$this->processing_inclusive_schedule_amount($principal,$loan_amount,$loan);
 
   // Calculate the total number of payments (bi-weekly instead of weekly)
   $num_payments = $loan_term;
@@ -5398,7 +5432,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
   $processing_rate_biweekly = ($loan->processing_fees / 100) / 26;
 
   // Calculate the total processing fee amount
-  $payment_amount_processing_fee = $loan_amount * $processing_rate_biweekly;
+  $payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_biweekly;
 
   // Calculate bi-weekly addend
   $biweekly_addend = $payment_amount_processing_fee / $loan_term;
@@ -5419,6 +5453,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
       $payment_date->modify('+2 weeks');
   }
 
+  $z2w_components=!empty($loan->zero_admin_z2w)?$this->straight_schedule_components($principal,$loan_amount+$total_interest_amount+$payment_amount_processing_fee,$total_interest_amount,$num_payments,true):null;
   // Prepare loan data for insertion
   $data = array(
    'loan_number' => $loanid,
@@ -5458,9 +5493,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
    if ($use_zitsamba_biweekly) {
     $schedule_date = $this->build_zitsamba_biweekly_schedule_date($start_date, $i);
    } else {
-    if ($payment_date->format('N') >= 6) {
-     $payment_date->modify('next monday');
-    }
+
     $schedule_date = $payment_date->format('Y-m-d');
    }
 
@@ -5478,7 +5511,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
     'payment_amount' => $payment_amount + $biweekly_addend,
     'interest_amount' => $interest_payment,
     'principal_amount' => $principal_payment,
-    'loan_balance' => $loan_balance,
+    'loan_balance' => $z2w_components?$z2w_components[$i]['loan_balance']:$loan_balance,
    );
 
    // Insert payment schedule into database
@@ -5487,11 +5520,11 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
      'customer' => $loan_customer,
      'customer_type' => $customer_type,
      'loan_id' => $id,
-     'payment_schedule' => $schedule_date,
+     'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
      'payment_number' => $i,
-     'amount' => $payment_amount,
-     'principal' => $principal_payment,
-     'interest' => $interest_payment,
+     'amount' => $z2w_components?$z2w_components[$i]['amount']:$payment_amount,
+     'principal' => $z2w_components?$z2w_components[$i]['principal']:$principal_payment,
+     'interest' => $z2w_components?$z2w_components[$i]['interest']:$interest_payment,
      'padmin_fee' => 0,
      'ploan_cover' => 0,
      'paid_amount' => 0,
@@ -5527,6 +5560,8 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
 		// Calculate the total number of payments
 		$loan = check_exist_in_table('loan_products','loan_product_id',$product_id);
+        $loan=$this->repayment_schedule_product($loan);
+        $loan_amount=$this->processing_inclusive_schedule_amount($principal,$loan_amount,$loan);
 		$num_payments = $loan_term;
 		$interest_rate =  $loan->interest ;
 		$processing_fee_percent = $this->loan_product_processing_fee_percent($loan);
@@ -5535,10 +5570,10 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 		$processing_rate_weekely = ($processing_fee_percent / 100) / 52;
 
 		// Calculate the total processing fee amount
-		$payment_amount_processing_fee = $loan_amount * $processing_rate_weekely;
+		$payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_weekely;
 //		calulate weely addend
 		$weekly_addend = $payment_amount_processing_fee / $loan_term;
-		$payment_amount_processing_fee = $loan_amount * $processing_rate_weekely;
+		$payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_weekely;
 		// Calculate the payment amount
 		$payment_amount = $loan_amount / $num_payments;
 
@@ -5563,7 +5598,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
 		//$monthly_payment = $amount*($i/12)*pow((1+$i/12),$months)/(pow((1+$i/12),$months)-1);
 
-		$schedule_components = $this->straight_schedule_components($principal, $loan_amount+$total_interest_amount+$payment_amount_processing_fee, $total_interest_amount, $num_payments);
+		$schedule_components = $this->straight_schedule_components($principal, $loan_amount+$total_interest_amount+$payment_amount_processing_fee, $total_interest_amount, $num_payments, !empty($loan->zero_admin_z2w));
         $data = array(
 			'loan_number' => $loanid,
 			'loan_product' => $product_id,
@@ -5579,7 +5614,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 			'loan_interest' => $loan->interest,
 			'loan_interest_amount' => $total_interest_amount,
 			'admin_fee' => $loan->admin_fees,
-			'admin_fees_amount' => round($loan_amount+$payment_amount_processing_fee-$principal,2),
+			'admin_fees_amount' => !empty($loan->zero_admin_z2w)?0:round($loan_amount+$payment_amount_processing_fee-$principal,2),
 			'loan_cover' => $loan->loan_cover,
 			'loan_cover_amount' => 0,
 			'loan_amount_total' => round($loan_amount+$total_interest_amount+$payment_amount_processing_fee,2),
@@ -5602,11 +5637,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
 
 		for ($i = 1; $i <= $num_payments; $i++) {
-			// Check if the payment date falls on a weekend (Saturday or Sunday)
-			if ($payment_date->format('N') >= 6) {
-				// If so, adjust the payment date to the next available weekday (Monday)
-				$payment_date->modify('next monday');
-			}
+
 
 			// Calculate the remaining loan balance
 			$loan_balance = $schedule_components[$i]['loan_balance'];
@@ -5617,7 +5648,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 			// Add the payment details to the amortization schedule array
 			$amortization_schedule[] = array(
 				'payment_number' => $i,
-				'payment_date' => $payment_date->format('Y-m-d'),
+				'payment_date' => $this->repayment_business_date($payment_date->format('Y-m-d'), $loan),
 				'payment_amount' => $installment_amount,
 				'interest_amount' => $interest_payment,
 				'principal_amount' => $principal_payment,
@@ -5630,7 +5661,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 					'customer' => $loan_customer,
 					'customer_type' => $customer_type,
 					'loan_id' => $id,
-					'payment_schedule' => $payment_date->format('Y-m-d'),
+					'payment_schedule' => $this->repayment_business_date($payment_date->format('Y-m-d'), $loan),
 					'payment_number' => $i,
 					'amount' => $installment_amount,
 					'principal' => $principal_payment,
@@ -5681,6 +5712,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
 		// Get loan product details
 		$loan = $this->db->select("*")->from('loan_products')->where('loan_product_id', $product_id)->get()->row();
+        $loan=$this->repayment_schedule_product($loan);
 
 		// Set default values for missing properties
         $loan->loan_cover = isset($loan->loan_cover) ? $this->normalize_numeric_value($loan->loan_cover) : 0;
@@ -5801,12 +5833,10 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
 			// Calculate payment date (weekly frequency)
 			$newdate = $this->weekly_payment_schedule_date($loan_date, $payment_counter, $days);
-			// Roll Sunday to Monday (7 = Sunday in date('N'))
-			if (date('N', strtotime($newdate)) == 7) {
-				$newdate = date('Y-m-d', strtotime('+1 day', strtotime($newdate)));
-			}
+			// Weekend adjustment is applied to the saved installment below.
+
 			// Prevent duplicate schedule dates (Issue 2)
-			$newdate = $this->_ensure_schedule_date_unique($id, $newdate);
+			$newdate = $this->_ensure_schedule_date_unique($id, $newdate, $loan);
 
 			// Insert payment schedule
 			$this->db->insert(
@@ -5814,7 +5844,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 					'customer' => $loan_customer,
 					'customer_type' => $customer_type,
 					'loan_id' => $id,
-					'payment_schedule' => $newdate,
+					'payment_schedule' => $this->repayment_business_date($newdate, $loan),
 					'payment_number' => $payment_counter,
 					'amount' => $monthly_payment_actual,
 					'principal' => $towards_balance,
@@ -5858,6 +5888,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
 		// Get loan product details
 		$loan = $this->db->select("*")->from('loan_products')->where('loan_product_id', $product_id)->get()->row();
+        $loan=$this->repayment_schedule_product($loan);
 
 		// Set default values for missing properties
         $loan->loan_cover = isset($loan->loan_cover) ? $this->normalize_numeric_value($loan->loan_cover) : 0;
@@ -6002,18 +6033,16 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 				$schedule_date = $this->build_zitsamba_biweekly_schedule_date($loan_date, $payment_counter);
 			} else {
 				$schedule_date = $date;
-				if (date('N', strtotime($date)) == 7) {
-					$schedule_date = date('Y-m-d', strtotime('+1 day', strtotime($date)));
-				}
+
 			}
-			$schedule_date = $this->_ensure_schedule_date_unique($id, $schedule_date);
+			$schedule_date = $this->_ensure_schedule_date_unique($id, $schedule_date, $loan);
 
 			$this->db->insert(
 				'payement_schedules', array(
 					'customer' => $loan_customer,
 					'customer_type' => $customer_type,
 					'loan_id' => $id,
-					'payment_schedule' => $schedule_date,
+					'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
 					'payment_number' => $payment_counter,
 					'amount' => $monthly_payment_actual,
 					'principal' => $towards_balance,
@@ -6071,6 +6100,8 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
         // Calculate the total number of payments
         $loan = check_exist_in_table('loan_products','loan_product_id',$product_id);
+        $loan=$this->repayment_schedule_product($loan);
+        $loan_amount=$this->processing_inclusive_schedule_amount($principal,$loan_amount,$loan);
         $num_payments = $loan_term;
         $interest_rate =  $loan->interest ;
         $frequency = $this->normalize_frequency_label($frequency);
@@ -6090,10 +6121,10 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
         $processing_rate_weekely = ($fee / 100) / $periods_per_year;
 
         // Calculate the total processing fee amount
-        $payment_amount_processing_fee = $loan_amount * $processing_rate_weekely;
+        $payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_weekely;
 //		calulate weely addend
         $weekly_addend = $payment_amount_processing_fee / $loan_term;
-        $payment_amount_processing_fee = $loan_amount * $processing_rate_weekely;
+        $payment_amount_processing_fee = !empty($loan->zero_admin_z2w)?0:$loan_amount * $processing_rate_weekely;
         // Calculate the payment amount
         $payment_amount = $loan_amount / $num_payments;
 
@@ -6128,7 +6159,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
 
         //$monthly_payment = $amount*($i/12)*pow((1+$i/12),$months)/(pow((1+$i/12),$months)-1);
 
-        $schedule_components = $this->straight_schedule_components($principal, $loan_amount+$total_interest_amount+$payment_amount_processing_fee, $total_interest_amount, $num_payments);
+        $schedule_components = $this->straight_schedule_components($principal, $loan_amount+$total_interest_amount+$payment_amount_processing_fee, $total_interest_amount, $num_payments, !empty($loan->zero_admin_z2w));
         $data = array(
             'loan_number' => $loanid,
             'loan_product' => $product_id,
@@ -6143,7 +6174,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
             'loan_interest' => $loan->interest,
             'loan_interest_amount' => $total_interest_amount,
             'admin_fee' => $loan->admin_fees,
-            'admin_fees_amount' => round($loan_amount+$payment_amount_processing_fee-$principal,2),
+            'admin_fees_amount' => !empty($loan->zero_admin_z2w)?0:round($loan_amount+$payment_amount_processing_fee-$principal,2),
             'loan_cover' => $loan->loan_cover,
             'loan_cover_amount' => 0,
             'loan_amount_total' => round($loan_amount+$total_interest_amount+$payment_amount_processing_fee,2),
@@ -6158,9 +6189,7 @@ function add_amortization_biweekly($principal, $loan_amount, $product_id, $loan_
             if ($use_zitsamba_biweekly) {
                 $schedule_date = $this->build_zitsamba_biweekly_schedule_date($start_date, $i);
             } else {
-                if ($frequency !== 'Monthly' && $payment_date->format('N') >= 6) {
-                    $payment_date->modify('next monday');
-                }
+
                 $schedule_date = $payment_date->format('Y-m-d');
             }
 
@@ -6186,7 +6215,7 @@ $this->db->where('payment_number',$i);
 
                     'customer' => $loan_customer,
                     'customer_type' => $customer_type,
-                    'payment_schedule' => $schedule_date,
+                    'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
 
                     'payment_number' => $i,
                     'amount' => $installment_amount,
@@ -6263,6 +6292,7 @@ $this->db->where('payment_number',$i);
         }
         //get loan parameters
         $loan = $this->db->select("*")->from('loan_products')->where('loan_product_id',$product_id)->get()->row();
+        $loan=$this->repayment_schedule_product($loan);
         $loan->frequency = $this->resolve_frequency_for_loan_edit($lidd, $product_id, $loan->frequency, $period_type);
         $existing_loan = $this->db->select('branch')->from('loan')->where('loan_id', $lidd)->get()->row();
         $existing_branch = $existing_loan ? $existing_loan->branch : null;
@@ -6475,7 +6505,7 @@ $this->db->where('payment_number',$i);
                             'payement_schedules', array(
                                 'customer' => $loan_customer,
                                 'loan_id' => $id,
-                                'payment_schedule' => $schedule_date,
+                                'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
                                 'payment_number' => $i,
                                 'amount' => $monthly_payment1,
                                 'principal' => $towards_balance1,
@@ -6497,7 +6527,7 @@ $this->db->where('payment_number',$i);
                             'payement_schedules', array(
                                 'customer' => $loan_customer,
                                 'loan_id' => $id,
-                                'payment_schedule' => $date,
+                                'payment_schedule' => $this->repayment_business_date($date, $loan),
                                 'payment_number' => $i,
                                 'amount' => $monthly_payment1,
                                 'principal' => $towards_balance1,
@@ -6553,10 +6583,6 @@ $this->db->where('payment_number',$i);
 
                     $newdate = strtotime('+' . $this->weekly_payment_offset_days($ii, $days) . ' day', strtotime($loan_date));
 
-                    //check if payment date landed on Sunday, push to Monday
-                    if (date('D', $newdate) == 'Sun') {
-                        $newdate = strtotime('+1 day', $newdate);
-                    }
 
                     $newdate = date('Y-m-d', $newdate);
                     $this->db->insert(
@@ -6565,7 +6591,7 @@ $this->db->where('payment_number',$i);
                             'customer' => $loan_customer,
                             'customer_type' => $customer_type,
                             'loan_id' => $id,
-                            'payment_schedule' => $newdate,
+                            'payment_schedule' => $this->repayment_business_date($newdate, $loan),
                             'payment_number' => $ii,
                             'amount' => $monthly_payment + $extra_interest,
                             'principal' => $towards_balance,
@@ -6617,7 +6643,7 @@ $this->db->where('payment_number',$i);
                                 'customer' => $loan_customer,
                                 'customer_type' => $customer_type,
                                 'loan_id' => $id,
-                                'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+                                'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
                                 'payment_number' => $ii,
                                 'amount' => $monthly_payment + $extra_interest,
                                 'principal' => $towards_balance,
@@ -6668,7 +6694,7 @@ $this->db->where('payment_number',$i);
                                 'customer' => $loan_customer,
                                 'customer_type' => $customer_type,
                                 'loan_id' => $id,
-                                'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+                                'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
                                 'payment_number' => $ii,
                                 'amount' => $monthly_payment - $extra_interest,
                                 'principal' => $towards_balance,
@@ -6719,7 +6745,7 @@ $this->db->where('payment_number',$i);
                                 'customer' => $loan_customer,
                                 'customer_type' => $customer_type,
                                 'loan_id' => $id,
-                                'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+                                'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
                                 'payment_number' => $ii,
                                 'amount' => $monthly_payment + $extra_interest,
                                 'principal' => $towards_balance,
@@ -6779,7 +6805,8 @@ $this->db->where('payment_number',$i);
         }
 		//get loan parameters
 		$loan = $this->db->select("*")->from('loan_products')->where('loan_product_id',$product_id)->get()->row();
-		
+        $loan=$this->repayment_schedule_product($loan);
+
 		// Check if loan product exists
 		if (!$loan) {
 			throw new Exception("Loan product with ID {$product_id} not found");
@@ -6795,7 +6822,7 @@ $this->db->where('payment_number',$i);
         if ($uses_loan_day_anchor) {
             $uses_government_next_month_end = 'loan_day_anchor';
         }
-		
+
 		// Set default values for missing properties
         $loan->loan_cover = isset($loan->loan_cover) ? $this->normalize_numeric_value($loan->loan_cover) : 0;
         $loan->admin_fees = isset($loan->admin_fees) ? $this->normalize_numeric_value($loan->admin_fees) : 0;
@@ -6823,13 +6850,13 @@ $this->db->where('payment_number',$i);
                 $loan
             );
         }
-		
+
 //		echo $lamount;
 //		print_r($loan);
 //		exit();
 		// DEBUG: Log loan method and frequency
 		//var_dump("LOAN DEBUG - Method: '{$loan->method}', Frequency: '{$loan->frequency}', Product ID: {$product_id}");
-		
+
 		if($loan->method=="Straight line" && $loan->frequency=="Weekly"){
 			$principal = (($loan->processing_fees/100)*$amount)+$amount;
 			$p = $amount;
@@ -6845,14 +6872,14 @@ $this->db->where('payment_number',$i);
         {
         // For Reducing Balance Weekly, processing fee is added to principal before calculation
         // var_dump("LOAN DEBUG - Taking Reducing Balance Weekly path");
-      
+
       if ($this->should_capitalize_processing_fee_into_principal($loan)) {
           $principal = (($loan->processing_fees/100)*$amount)+$amount;
       } else {
           $principal = $amount;
       }
       $p = $amount;
-         
+
       $r =   $this->add_reducing_balance_weekly($p,$principal, $months, $product_id, $loan_date, $loan_customer, $customer_type, $worthness_file, $narration, $added_by, $branch, $funds_source, $batch, $from_group, $group_id);
     //   var_dump($r);
     //   exit();
@@ -7081,7 +7108,7 @@ $this->db->where('payment_number',$i);
 							'payement_schedules', array(
 								'customer' => $loan_customer,
 								'loan_id' => $id,
-								'payment_schedule' => $schedule_date,
+								'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
 								'payment_number' => $i,
 								'amount' => $monthly_payment1,
 								'principal' => $towards_balance1,
@@ -7110,7 +7137,7 @@ $this->db->where('payment_number',$i);
 							'payement_schedules', array(
 								'customer' => $loan_customer,
 								'loan_id' => $id,
-								'payment_schedule' => date('Y-m-d', strtotime($date)),
+								'payment_schedule' => $this->repayment_business_date(date('Y-m-d', strtotime($date)), $loan),
 								'payment_number' => $i,
 								'amount' => $monthly_payment1,
 								'principal' => $towards_balance1,
@@ -7164,10 +7191,6 @@ $this->db->where('payment_number',$i);
 
 					$newdate = strtotime('+' . $this->weekly_payment_offset_days($ii, $days) . ' day', strtotime($loan_date));
 
-					//check if payment date landed on Sunday, push to Monday
-					if (date('D', $newdate) == 'Sun') {
-						$newdate = strtotime('+1 day', $newdate);
-					}
 
 					$newdate = date('Y-m-d', $newdate);
 
@@ -7177,7 +7200,7 @@ $this->db->where('payment_number',$i);
 							'customer' => $loan_customer,
 							'customer_type' => $customer_type,
 							'loan_id' => $id,
-							'payment_schedule' => $newdate,
+							'payment_schedule' => $this->repayment_business_date($newdate, $loan),
 							'payment_number' => $ii,
 							'amount' => $monthly_payment + $extra_interest,
 							'principal' => $towards_balance,
@@ -7227,7 +7250,7 @@ $this->db->where('payment_number',$i);
 								'customer' => $loan_customer,
 								'customer_type' => $customer_type,
 								'loan_id' => $id,
-								'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+								'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
 								'payment_number' => $ii,
 								'amount' => $monthly_payment + $extra_interest,
 								'principal' => $towards_balance,
@@ -7277,7 +7300,7 @@ $this->db->where('payment_number',$i);
 								'customer' => $loan_customer,
 								'customer_type' => $customer_type,
 								'loan_id' => $id,
-								'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+								'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
 								'payment_number' => $ii,
 								'amount' => $monthly_payment - $extra_interest,
 								'principal' => $towards_balance,
@@ -7331,10 +7354,6 @@ $this->db->where('payment_number',$i);
                             $newdate_ts = strtotime((string)$date);
                         }
 
-						//check if payment date landed on Sunday, push to Monday
-						if (date('D', $newdate_ts) == 'Sun') {
-							$newdate_ts = strtotime('+1 day', $newdate_ts);
-						}
 
 						$newdate = date('Y-m-d', $newdate_ts);
 
@@ -7344,7 +7363,7 @@ $this->db->where('payment_number',$i);
 								'customer' => $loan_customer,
 								'customer_type' => $customer_type,
 								'loan_id' => $id,
-								'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+								'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
 								'payment_number' => $ii,
 								'amount' => $monthly_payment + $extra_interest,
 								'principal' => $towards_balance,
@@ -7400,6 +7419,7 @@ $this->db->where('payment_number',$i);
         $months = (int)$this->normalize_numeric_value($lmonths);
         //get loan parameters
         $loan = $this->db->select("*")->from('loan_products')->where('loan_product_id',$product_id)->get()->row();
+        $loan=$this->repayment_schedule_product($loan);
         $loan->frequency = $this->resolve_frequency_for_loan_edit($loan_id, $product_id, $loan->frequency, null);
         $existing_loan = $this->db->select('branch')->from('loan')->where('loan_id', $loan_id)->get()->row();
         $existing_branch = $existing_loan ? $existing_loan->branch : null;
@@ -7610,7 +7630,7 @@ $this->db->where('payment_number',$i);
                             'payement_schedules', array(
                                 'customer' => $loan_customer,
                                 'loan_id' => $id,
-                                'payment_schedule' => $schedule_date,
+                                'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
                                 'amount' => $monthly_payment1,
                                 'principal' => $towards_balance1,
                                 'interest' => $total_interest1,
@@ -7631,7 +7651,7 @@ $this->db->where('payment_number',$i);
                             'payement_schedules', array(
                                 'customer' => $loan_customer,
                                 'loan_id' => $id,
-                                'payment_schedule' => $date,
+                                'payment_schedule' => $this->repayment_business_date($date, $loan),
                                 'amount' => $monthly_payment1,
                                 'principal' => $towards_balance1,
                                 'interest' => $total_interest1,
@@ -7682,10 +7702,6 @@ $this->db->where('payment_number',$i);
 
                     $newdate = strtotime('+' . $this->weekly_payment_offset_days($ii, $days) . ' day', strtotime($loan_date));
 
-                    //check if payment date landed on Sunday, push to Monday
-                    if (date('D', $newdate) == 'Sun') {
-                        $newdate = strtotime('+1 day', $newdate);
-                    }
 
                     $newdate = date('Y-m-d', $newdate);
                     $this->db->where('loan_id',$id);
@@ -7697,7 +7713,7 @@ $this->db->where('payment_number',$i);
                             'customer' => $loan_customer,
                             'customer_type' => $customer_type,
 
-                            'payment_schedule' => $newdate,
+                            'payment_schedule' => $this->repayment_business_date($newdate, $loan),
                             'amount' => $monthly_payment + $extra_interest,
                             'principal' => $towards_balance,
                             'interest' => $towards_interest + $extra_interest,
@@ -7747,7 +7763,7 @@ $this->db->where('payment_number',$i);
                                 'customer' => $loan_customer,
                                 'customer_type' => $customer_type,
 
-                                'payment_schedule' => $schedule_date,
+                                'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
 
                                 'amount' => $monthly_payment + $extra_interest,
                                 'principal' => $towards_balance,
@@ -7799,7 +7815,7 @@ $this->db->where('payment_number',$i);
                                 'customer' => $loan_customer,
                                 'customer_type' => $customer_type,
 
-                                'payment_schedule' => $schedule_date,
+                                'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
 
                                 'amount' => $monthly_payment - $extra_interest,
                                 'principal' => $towards_balance,
@@ -7852,10 +7868,6 @@ $this->db->where('payment_number',$i);
                             $newdate_ts = strtotime((string)$date);
                         }
 
-                        //check if payment date landed on Sunday, push to Monday
-                        if (date('D', $newdate_ts) == 'Sun') {
-                            $newdate_ts = strtotime('+1 day', $newdate_ts);
-                        }
 
                         $newdate = date('Y-m-d', $newdate_ts);
                         $this->db->where('loan_id',$id);
@@ -7866,7 +7878,7 @@ $this->db->where('payment_number',$i);
                                 'customer' => $loan_customer,
                                 'customer_type' => $customer_type,
 
-                                'payment_schedule' => $this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end),
+                                'payment_schedule' => $this->repayment_business_date($this->resolve_monthly_schedule_date($loan_date, $ii, $newdate, $is_masamba_promotion, $uses_government_next_month_end), $loan),
 
                                 'amount' => $monthly_payment + $extra_interest,
                                 'principal' => $towards_balance,
@@ -7906,6 +7918,7 @@ $this->db->where('payment_number',$i);
         $months = (int)$this->normalize_numeric_value($lmonths);
 		//get loan parameters
 		$loan = $this->db->select("*")->from('loan_products')->where('loan_product_id',$product_id)->get()->row();
+        $loan=$this->repayment_schedule_product($loan);
 
 		//divisor
 		switch ($loan->frequency) {
@@ -8063,7 +8076,7 @@ $this->db->where('payment_number',$i);
 						'payement_schedules', array(
 							'customer' => $loan_customer,
 							'loan_id' => $id,
-							'payment_schedule' => $schedule_date,
+							'payment_schedule' => $this->repayment_business_date($schedule_date, $loan),
 							'payment_number' => $i,
 							'amount' => $monthly_payment1,
 							'principal' => $towards_balance1,
@@ -8085,7 +8098,7 @@ $this->db->where('payment_number',$i);
 						'payement_schedules', array(
 							'customer' => $loan_customer,
 							'loan_id' => $id,
-							'payment_schedule' => $date,
+							'payment_schedule' => $this->repayment_business_date($date, $loan),
 							'payment_number' => $i,
 							'amount' => $monthly_payment1,
 							'principal' => $towards_balance1,
@@ -8144,12 +8157,7 @@ $this->db->where('payment_number',$i);
                 $newdate = strtotime('+' . $this->weekly_payment_offset_days($ii, $days) . ' day', strtotime($loan_date));
 
                 //check if payment date landed on weekend
-                //if Sunday, make it Monday. If Saturday, make it Friday
-                if(date ('D', $newdate) == 'Sun') {
-                    $newdate = strtotime('+1 day', $newdate) ;
-                } elseif(date('D', $newdate) == 'Sat') {
-                    $newdate = strtotime('-1 day', $newdate) ;
-                }
+
 
                 $newdate = date('Y-m-d', $newdate );
 
@@ -8159,7 +8167,7 @@ $this->db->where('payment_number',$i);
                         'customer' => $loan_customer,
                         'customer_type' => $customer_type,
                         'loan_id' => $id,
-                        'payment_schedule' => $newdate,
+                        'payment_schedule' => $this->repayment_business_date($newdate, $loan),
                         'payment_number' => $ii,
                         'amount' => $monthly_payment,
                         'principal' => $towards_balance,
@@ -8209,12 +8217,7 @@ $this->db->where('payment_number',$i);
 				$newdate = strtotime ('+'.$frequency.' day', strtotime ($date)) ;
 
 				//check if payment date landed on weekend
-				//if Sunday, make it Monday. If Saturday, make it Friday
-				if(date ('D', $newdate) == 'Sun') {
-					$newdate = strtotime('+1 day', $newdate) ;
-				} elseif(date('D', $newdate) == 'Sat') {
-					$newdate = strtotime('-1 day', $newdate) ;
-				}
+
 
 				$newdate = date('Y-m-d', $newdate );
 
@@ -8224,7 +8227,7 @@ $this->db->where('payment_number',$i);
 						'customer' => $loan_customer,
 						'customer_type' => $customer_type,
 						'loan_id' => $id,
-						'payment_schedule' => $newdate,
+						'payment_schedule' => $this->repayment_business_date($newdate, $loan),
 						'payment_number' => $ii,
 						'amount' => $monthly_payment,
 						'principal' => $towards_balance,
@@ -8268,6 +8271,7 @@ $this->db->where('payment_number',$i);
 		//get loan parameters
 		$this->db->where('loan_product_id',$loan_id);
 		$loan = $this->db->get('loan_products')->row();
+        $loan=$this->repayment_schedule_product($loan);
 
 		//divisor
 		switch ($loan->frequency) {
@@ -8355,7 +8359,7 @@ $this->db->where('payment_number',$i);
 					<td width="60" align="center"><b>Interest</b></td>
 					<td width="85" align="center"><b>Interest Paid</b></td>
 					<td width="70" align="center"><b>Balance</b></td>
-				</tr>	
+				</tr>
 			</table>';
 
 		$table = $table ."<table  class='table' cellpadding='15' ";
@@ -8414,7 +8418,7 @@ $this->db->where('payment_number',$i);
 
 				'customer' => $loan_customer,
 				'loan_id' => $lid,
-				'payment_schedule' => $this->input->post('payement_schedules',TRUE),
+				'payment_schedule' => $this->repayment_business_date($this->input->post('payement_schedules',TRUE), $loan),
 				'payment_number' => $payment_counter,
 				'amount' => $monthly_payment,
 				'principal' => $towards_balance,
@@ -8439,6 +8443,7 @@ $this->db->where('payment_number',$i);
 	public function add_zitsamba_group($loan_amount, $product_id, $loan_term, $start_date) {
 		// Calculate the total number of payments
 		$loan = check_exist_in_table('loan_products','loan_product_id',$product_id);
+        $loan=$this->repayment_schedule_product($loan);
 		$num_payments = $loan_term;
 		$interest_rate =  $loan->interest ;
 		// Calculate the weekly interest rate
@@ -8499,13 +8504,13 @@ $this->db->where('payment_number',$i);
 					<th width="60" align="center"><b>Payment</b></th>
 					<th width="60" align="center"><b>Principal</b></th>
 					<th width="60" align="center"><b>Interest</b></th>
-					
+
 					<th width="60" align="center"><b>Admin Fee</b></th>
-				
+
 					<th width="60" align="center"><b>Loan cover</b></th>
-				
+
 					<th width="70" align="center"><b>Balance</b></th>
-				</tr>	
+				</tr>
 			';
 
 
@@ -8525,11 +8530,7 @@ $this->db->where('payment_number',$i);
 
 
 		for ($i = 1; $i <= $num_payments; $i++) {
-			// Check if the payment date falls on a weekend (Saturday or Sunday)
-			if ($payment_date->format('N') >= 6) {
-				// If so, adjust the payment date to the next available weekday (Monday)
-				$payment_date->modify('next monday');
-			}
+
 
 			// Calculate the remaining loan balance
 			$loan_balance = $loan_amount - ($i * $payment_amount);
@@ -8541,7 +8542,7 @@ $this->db->where('payment_number',$i);
 			// Add the payment details to the amortization schedule array
 			$amortization_schedule[] = array(
 				'payment_number' => $i,
-				'payment_date' => $payment_date->format('Y-m-d'),
+				'payment_date' => $this->repayment_business_date($payment_date->format('Y-m-d'), $loan),
 				'payment_amount' => $payment_amount,
 				'interest_amount' => $interest_payment,
 				'principal_amount' => $principal_payment,
@@ -8583,7 +8584,7 @@ $this->db->where('payment_number',$i);
 
 		return $table;
 	}
-	
+
 	// get all
 	function get_all($status, $batch = null)
 	{
@@ -8867,14 +8868,14 @@ $this->db->where('payment_number',$i);
     function get_filter($user, $branch, $branchgp, $product, $status, $from, $to, $loan_number = '')
 	{
         $deletestatus='';
-		$this->db->select("*, 
+		$this->db->select("*,
            loan.branch as loan_branch,
 		   CASE
         WHEN groups.group_id IS NOT NULL THEN CONCAT(groups.group_name,' ',groups.group_code)
         WHEN individual_customers.id IS NOT NULL THEN CONCAT(individual_customers.Firstname, ' ', individual_customers.Lastname,'(',individual_customers.ClientId,')')
         ELSE NULL
     END AS customer_nam,
-		
+
 		e.Firstname as efname, e.Lastname as elname, loan.loan_customer as cid,
 		approver.Firstname as approverfname, approver.Lastname as approverlname,
 		rejecter.Firstname as rejecterfname, rejecter.Lastname as rejecterlname,
@@ -8891,7 +8892,7 @@ $this->db->where('payment_number',$i);
 			WHEN loan.customer_type = 'individual' THEN CONCAT(TRIM(CONCAT(COALESCE(borrower_ic.Firstname, ''), ' ', COALESCE(borrower_ic.Lastname, ''))), IF(COALESCE(borrower_ic.ClientId, '') <> '', CONCAT(' (', borrower_ic.ClientId, ')'), ''))
 			ELSE NULL
 		END AS customer_display_name
-		
+
 		", false)
 			->from($this->table)
 			->join('loan_products','loan_products.loan_product_id =loan.loan_product')
@@ -9233,15 +9234,15 @@ $this->db->where('payment_number',$i);
     function get_one($number)
     {
 
-        $this->db->select("*, 
+        $this->db->select("*,
 		   CASE
         WHEN groups.group_id IS NOT NULL THEN CONCAT(groups.group_name,' ',groups.group_code)
         WHEN individual_customers.id IS NOT NULL THEN CONCAT(individual_customers.Firstname, ' ', individual_customers.Lastname,'(',individual_customers.ClientId,')')
         ELSE NULL
     END AS customer_name,
 
-		
-		
+
+
 		")
             ->from($this->table);
 
@@ -9284,15 +9285,15 @@ $this->db->where('payment_number',$i);
     function get_one_loan($number)
     {
 
-        $this->db->select("*, 
+        $this->db->select("*,
 		   CASE
         WHEN groups.group_id IS NOT NULL THEN CONCAT(groups.group_name,' ',groups.group_code)
         WHEN individual_customers.id IS NOT NULL THEN CONCAT(individual_customers.Firstname, ' ', individual_customers.Lastname,'(',individual_customers.ClientId,')')
         ELSE NULL
     END AS customer_name,
 
-		
-		
+
+
 		")
             ->from($this->table);
 
@@ -9370,6 +9371,31 @@ $this->db->where('payment_number',$i);
 	// update data
 	function update($id, $data)
 	{
+		if (isset($data['loan_status']) && $data['loan_status']==='WRITTEN_OFF') {
+            $this->db->trans_begin();
+            try {
+                if (!$this->db->table_exists('loan_writeoff_assets')) throw new RuntimeException('Install database/20261123_writeoff_assets.sql before approving write-offs.');
+                $loan=$this->db->query('SELECT * FROM loan WHERE loan_id=? FOR UPDATE',array((int)$id))->row();
+                if (!$loan) throw new RuntimeException('Loan was not found.');
+                if ($loan->loan_status !== 'WRITTEN_OFF' && !$this->db->where('loan_id',(int)$id)->count_all_results('loan_writeoff_assets')) {
+                    $balance=$this->db->query('SELECT COALESCE(SUM(GREATEST(amount-COALESCE(paid_amount,0),0)),0) amount FROM payement_schedules WHERE loan_id=?',array((int)$id))->row();
+                    $this->db->insert('loan_writeoff_assets',array('loan_id'=>(int)$id,'written_off_at'=>date('Y-m-d H:i:s'),
+                        'amount_written_off'=>round((float)$balance->amount,2),'approved_by'=>$this->session->userdata('user_id')));
+                    if($this->db->table_exists('loan_writeoff_breakdown')) {
+                        $parts=$this->db->query('SELECT SUM(GREATEST(amount-COALESCE(paid_amount,0),0)*principal/NULLIF(amount,0)) p,
+                            SUM(GREATEST(amount-COALESCE(paid_amount,0),0)*interest/NULLIF(amount,0)) i FROM payement_schedules WHERE loan_id=?',array((int)$id))->row();
+                        $principal=min(round((float)$balance->amount,2),round((float)$parts->p,2));
+                        $interest=min(round((float)$balance->amount-$principal,2),round((float)$parts->i,2));
+                        $this->db->insert('loan_writeoff_breakdown',array('loan_id'=>(int)$id,'principal_written_off'=>$principal,
+                            'interest_written_off'=>$interest,'penalties_written_off'=>0,
+                            'other_charges_written_off'=>round((float)$balance->amount-$principal-$interest,2)));
+                    }
+                }
+                $this->db->where($this->id,$id)->update($this->table,$data);
+                if (!$this->db->trans_status()) throw new RuntimeException('Write-off could not be saved.');
+                $this->db->trans_commit();return;
+            } catch(Throwable $e) {$this->db->trans_rollback();throw $e;}
+        }
 		$this->db->where($this->id, $id);
 		$this->db->update($this->table, $data);
 	}
@@ -9406,11 +9432,11 @@ $this->db->where('payment_number',$i);
      */
     public function get_loan_with_classification($loan_id) {
         // Get basic loan details
-        $this->db->select('loan.*, lp.product_name, 
-                    (SELECT MAX(DATEDIFF(CURRENT_DATE(), payment_schedule)) 
-                     FROM payement_schedules 
-                     WHERE loan_id = loan.loan_id 
-                     AND status = "NOT PAID" 
+        $this->db->select('loan.*, lp.product_name,
+                    (SELECT MAX(DATEDIFF(CURRENT_DATE(), payment_schedule))
+                     FROM payement_schedules
+                     WHERE loan_id = loan.loan_id
+                     AND status = "NOT PAID"
                      AND payment_schedule < CURRENT_DATE()) as days_overdue,
                     (SELECT SUM(paid_amount) FROM payement_schedules WHERE loan_id = loan.loan_id) as amount_paid,
                     (SELECT MAX(payment_schedule) FROM payement_schedules WHERE loan_id = loan.loan_id AND paid_amount > 0) as last_payment_date');
@@ -9459,12 +9485,12 @@ $this->db->where('payment_number',$i);
      * @return array List of loans with risk information
      */
     public function get_all_loans_with_risk_info() {
-        $this->db->select('loan.*, lp.product_name, 
+        $this->db->select('loan.*, lp.product_name,
                     e.Firstname as officer_firstname, e.Lastname as officer_lastname,
                     re.Firstname as risk_officer_firstname, re.Lastname as risk_officer_lastname,
-                    DATEDIFF(CURRENT_DATE(), 
-                        (SELECT MIN(payment_schedule) FROM payement_schedules 
-                         WHERE loan_id = loan.loan_id AND status = "NOT PAID" 
+                    DATEDIFF(CURRENT_DATE(),
+                        (SELECT MIN(payment_schedule) FROM payement_schedules
+                         WHERE loan_id = loan.loan_id AND status = "NOT PAID"
                          AND payment_schedule < CURRENT_DATE())) as days_in_arrears');
         $this->db->from('loan');
         $this->db->join('loan_products lp', 'lp.loan_product_id = loan.loan_product', 'left');
@@ -9507,7 +9533,7 @@ $this->db->where('payment_number',$i);
             FROM collateral GROUP BY loan_id) collateral_metrics';
 
         // Main query
-        $this->db->select('loan.*, 
+        $this->db->select('loan.*,
                     lp.product_name,
                     e.Firstname as officer_firstname, e.Lastname as officer_lastname,
                     re.Firstname as risk_officer_firstname, re.Lastname as risk_officer_lastname,

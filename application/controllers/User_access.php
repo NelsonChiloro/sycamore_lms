@@ -262,16 +262,7 @@ public function reset_pass ($id){
     public function notify_email($to,$subject,$message,$recipient_name){
 
         $settings = get_by_id('settings','settings_id','1');
-        $config = array('protocol' => $settings->protocal,
-            'smtp_host' => $settings->email_host,
-            'smtp_port' => $settings->email_port,
-            'smtp_user' => $settings->email_user,
-            'smtp_pass' => $settings->email_pass,
-
-        );
-
-        $this->load->library('email',$config);
-
+        $this->load->library('System_email');
 
         $message = $message;
         $subject = $subject;
@@ -352,13 +343,7 @@ public function reset_pass ($id){
          ';
 
 
-                $this->email->set_newline("\r\n");
-                $this->email->from($settings->email_user, $settings->company_name);
-                $this->email->to($to);
-                $this->email->subject($subject);
-                $this->email->message($output);
-                $this->email->set_mailtype('html');
-                $this->email->send();
+                $this->system_email->send($to, $subject, $output);
 
         redirect($_SERVER["HTTP_REFERER"]);
 

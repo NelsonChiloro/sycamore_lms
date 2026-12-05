@@ -5,6 +5,8 @@ bulk_report/reports.zip
 
 # Local database/test state and generated deployment bundles
 /.local/
+/application/config/staff_otp.local.php
+/application/config/email.local.php
 /database-backups/
 /releases/
 node_modules/
@@ -14,3 +16,10 @@ node_modules/
 !/database/20261022_historical_penalties.sql
 !/database/20261022_late_charge_framework.sql
 !/database/20261109_customer_soft_delete.sql
+!/database/20261118_classification_report_menus.sql
+!/database/20261123_writeoff_assets.sql
+!/database/20261127_writeoff_breakdown.sql
+!/database/20261127_report_error_message.sql
+!/database/20261130_staff_login_otp.sql
+!/database/20261204_notification_channels.sql
+!/database/20261204_customer_notification_deliveries.sql

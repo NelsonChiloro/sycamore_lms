@@ -83,12 +83,8 @@ async function generateLoanDisbursementReport(options, reportId, reportTrackers)
     `;
 
     if (branch !== 'All') {
-        sql += ` AND (
-            loan.branch = ?
-            OR loan.branch IN (SELECT Code FROM branches WHERE id = ?)
-            OR loan.branch IN (SELECT BranchCode FROM branches WHERE id = ?)
-        )`;
-        params.push(branch, branch, branch);
+        sql += ' AND b.id = ?';
+        params.push(branch);
     }
 
     if (status !== 'All') {

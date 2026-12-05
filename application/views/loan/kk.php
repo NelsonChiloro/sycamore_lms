@@ -35,7 +35,8 @@ class Customer extends CI_Controller
 	{
 		$msg = 'hellom wolrd';
 		try {
-			mail("ceo@techsoft-mw.com", "My subject", $msg);
+			$this->load->library('System_email');
+			if (!$this->system_email->send('ceo@techsoft-mw.com', 'My subject', $msg)) { throw new Exception('Email unavailable'); }
 			echo "mail  sent";
 		} catch (Exception $e) {
 			echo "mail not sent";
@@ -1573,12 +1574,8 @@ class Customer extends CI_Controller
 		$message = "<b>This is HTML message.</b>";
 		$message .= "<h1>This is headline.</h1>";
 
-		$header = "From:phindu2020@phindu.com \r\n";
-		$header .= "Cc:ceo@infocustech-mw.com \r\n";
-		$header .= "MIME-Version: 1.0\r\n";
-		$header .= "Content-type: text/html\r\n";
-
-		$retval = mail ($to,$subject,$message,$header);
+		$this->load->library('System_email');
+		$retval = $this->system_email->send($to, $subject, $message);
 
 		if( $retval == true ) {
 			echo "Message sent successfully...";

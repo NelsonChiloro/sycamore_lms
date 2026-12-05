@@ -1,3 +1,4 @@
+-- RETIRED 2026-11-23: historical record only. Do not install; use Retire_late_charges for removal.
 -- Run once on the target database before uploading the PHP changes.
 -- No historical penalties are recalculated. The policy starts on installation.
 CREATE TABLE IF NOT EXISTS loan_charge_policy (

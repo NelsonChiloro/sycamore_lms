@@ -15,6 +15,34 @@ class Sms_settings_model extends CI_Model
         parent::__construct();
     }
 
+    public static function notification_events()
+    {
+        return array('customer_approval'=>'Customer approval','group_approval'=>'Group approval',
+            'loan_disbursement'=>'Loan disbursement','loan_payment_notification'=>'Loan payment received',
+            'before_notice'=>'Upcoming repayment reminder','arrears'=>'Overdue repayment reminder',
+            'customer_app_pass_recovery'=>'Customer password recovery','customer_birthday_notify'=>'Customer birthday',
+            'deposit_withdraw_notification'=>'Deposit / withdrawal');
+    }
+
+    public function channel_form_values($row = null)
+    {
+        $values=array();
+        foreach(array('email','whatsapp') as $channel) foreach(self::notification_events() as $event=>$label) {
+            $field=$channel.'_'.$event;
+            $values[$field]=set_value($field, $row->$field ?? 'No');
+        }
+        return $values;
+    }
+
+    public function channel_payload()
+    {
+        $values=array();
+        foreach(array('email','whatsapp') as $channel) foreach(self::notification_events() as $event=>$label) {
+            $field=$channel.'_'.$event;
+            $values[$field]=$this->input->post($field, true)==='Yes' ? 'Yes' : 'No';
+        }
+        return $values;
+    }
     // get all
     function get_all()
     {
@@ -69,14 +97,14 @@ class Sms_settings_model extends CI_Model
     // insert data
     function insert($data)
     {
-        $this->db->insert($this->table, $data);
+        $this->db->insert($this->table, array_merge($data, $this->channel_payload()));
     }
 
     // update data
     function update($id, $data)
     {
         $this->db->where($this->id, $id);
-        $this->db->update($this->table, $data);
+        $this->db->update($this->table, array_merge($data, $this->channel_payload()));
     }
 
     // delete data

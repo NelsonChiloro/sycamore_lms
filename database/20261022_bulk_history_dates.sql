@@ -1,3 +1,4 @@
+-- RETIRED 2026-11-23: historical record only. Do not install; use Retire_late_charges for removal.
 -- Audit for the one-time bulk historical date repair. No balances are changed.
 CREATE TABLE IF NOT EXISTS loan_history_date_repairs (
  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,

@@ -133,7 +133,7 @@ class Arrears_report extends CI_Controller {
         $this->db->join('payement_schedules ps', 'ps.loan_id = l.loan_id', 'left');
         $this->db->join(
             'branches',
-            'branches.id = l.branch OR branches.Code = l.branch OR branches.BranchCode = l.branch',
+            'branches.id = '.report_sql_resolved_branch_id('l'),
             'left',
             false
         );

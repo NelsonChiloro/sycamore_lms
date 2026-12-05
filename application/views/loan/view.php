@@ -1,4 +1,5 @@
-<?php $payments = Payement_schedules_model::with_contract_balances($payments); ?>
+<?php $payments = Payement_schedules_model::with_contract_balances($payments);
+$financed_fee_total=0;foreach($payments as $payment)$financed_fee_total+=Payement_schedules_model::financed_fee_for_schedule($payment); ?>
 <?php
 $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_id,$loan_id);
 ?>
@@ -140,6 +141,7 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
                             <td style="text-align: right;padding-right: 10px;">Total interest</td>
                             <td>MWK<?php echo number_format($loan_interest_amount,2)?></td>
                         </tr>
+                        <?php if($financed_fee_total>0): ?><tr><td style="text-align:right;padding-right:10px;">Processing fee</td><td>MWK<?php echo number_format($financed_fee_total,2); ?></td></tr><?php endif; ?>
                         <tr>
                             <td style="text-align: right;padding-right: 10px;">Total Admin fees</td>
                             <td>MWK<?php echo number_format($admin_fees_amount,2)?></td>
@@ -164,15 +166,9 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
                             <td style="text-align: right;padding-right: 10px;">Remaining Balance</td>
                             <td>MWK <?php echo number_format($payment_balance->remaining_balance, 2); ?></td>
                         </tr>
-                        <?php if (!empty($payment_balance->total_late_charges)): ?>
-                        <tr>
-                            <td style="text-align: right;padding-right: 10px;">Late charges</td>
-                            <td>MWK <?php echo number_format($payment_balance->total_late_charges, 2); ?></td>
-                        </tr>
-                        <tr>
-                            <td style="text-align: right;padding-right: 10px;">Total amount due now</td>
-                            <td>MWK <?php echo number_format($payment_balance->total_due_now, 2); ?></td>
-                        </tr>
+                        <?php if(!empty($payment_balance->unapplied_credit)): ?>
+                        <tr><td style="text-align: right;padding-right: 10px;">Unapplied Repayment Credit</td>
+                            <td>MWK <?php echo number_format($payment_balance->unapplied_credit,2); ?></td></tr>
                         <?php endif; ?>
                     </table>
                     <br>
@@ -243,9 +239,8 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
 
                             <th>Principal</th>
                             <th>Interest</th>
-                            <th>Admin fee</th>
+                            <th>Admin fee</th><th>Processing fee</th>
                             <th>Loan cover</th>
-                            <th>Late Charges</th>
                             <th>Total Pay Amount</th>
                             <th>Amount Paid</th>
                             <th>Remaining Balance</th>
@@ -278,9 +273,8 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
 
                                 <td <?php echo $css; ?>>MWK<?php  echo number_format($p->principal,2) ?></td>
                                 <td <?php echo $css; ?>>MWK<?php  echo number_format($p->interest,2) ?></td>
-                                <td <?php echo $css; ?>>MWK<?php  echo number_format($p->padmin_fee,2) ?></td>
+                                <td <?php echo $css; ?>>MWK<?php  echo number_format($p->padmin_fee,2) ?></td><td <?php echo $css; ?>>MWK<?php echo number_format(Payement_schedules_model::financed_fee_for_schedule($p),2); ?></td>
                                 <td <?php echo $css; ?>>MWK<?php  echo number_format($p->ploan_cover,2) ?></td>
-                                <td <?php echo $css; ?>>MWK<?php  echo number_format($p->total_late_charge ?? 0, 2) ?></td>
                                 <td <?php echo $css; ?>>MWK<?php  echo number_format($p->total_pay_amount ?? $p->amount, 2) ?></td>
                                 <td <?php echo $css; ?>>MWK<?php  echo number_format($p->paid_amount,2)?></td>
                                 <td <?php echo $css; ?>>MWK<?php  echo number_format(max(0, $p->contract_balance),2)?></td>
@@ -461,7 +455,6 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
                             <th>Payment #</th>
                             <th>Check Date</th>
                             <th>Amount</th>
-                            <th>Late Charges</th>
                             <th>Total Amount</th>
                             <th>Amount Paid</th>
                             <th>Remaining Balance</th>
@@ -492,7 +485,6 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
                                 <td <?php echo $css; ?>><?php  echo $p->payment_number?></td>
                                 <td <?php echo $css; ?>><?php  echo $p->payment_schedule?></td>
                                 <td <?php echo $css; ?>>MK<?php  echo number_format($p->amount,2) ?></td>
-                                <td <?php echo $css; ?>>MK<?php  echo number_format($p->total_late_charge ?? 0, 2) ?></td>
                                 <td <?php echo $css; ?>>MK<?php  echo number_format($p->total_pay_amount ?? $p->amount, 2) ?></td>
                                 <td <?php echo $css; ?>>MK<?php  echo number_format($p->paid_amount,2)?></td>
                                 <td <?php echo $css; ?>>MK<?php  echo number_format(max(0, $p->contract_balance),2)?></td>
@@ -522,55 +514,6 @@ $next_payment_details = $this->Payement_schedules_model->get_next($next_payment_
 
                 </form>
 
-            </div>
-        </div>
-    </div>
-</div>
-
-<div aria-hidden="true" class="onboarding-modal modal fade" id="late_payment_modal" role="dialog" tabindex="-1">
-    <div class="modal-dialog modal-lg modal-centered" role="document">
-        <div class="modal-content text-center">
-            <span></span><button style="float: right;" aria-label="Close" class="close" data-dismiss="modal" type="button"><span class="close-label">Close</span><span class="anticon anticon-close"></span></button>
-            <div class="onboarding-content" style="padding: 1em;">
-                <h4 class="onboarding-title" >Payments</h4>
-                <p style="color: red;">Are you sure you want to pay  loan  as below details?</p>
-                <table>
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;" width="150">Loan #</td>
-                        <td><?php echo $loan_number ?></td>
-                    </tr>
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;" width="150">Payment #</td>
-                        <td id="spn"></td>
-                    </tr>
-
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;">Payment amt</td>
-                        <td id="slm"></td>
-                    </tr>
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;">Payment Charge</td>
-                        <td id="spc"></td>
-                    </tr>
-
-
-                </table>
-                <form action="<?php echo base_url('loan/pay_late_loan')?>" class="form-row" method="POST" >
-
-                    <div class="form-group col-lg-12" style="padding: 5em;">
-                        <label for="date">To pay amount  </label>
-                        <input type="text" name="loan_id" value="<?php echo $loan_id?>" hidden>
-                        <input type="text" name="payment_number" id="pn" hidden required>
-
-                        <input style="border: thin red solid;" type="text" class="form-control" id="lm" name="amount"  readonly required />
-
-
-
-                        <label for="late_charge_amount">Late payment charge</label>
-                        <input style="border: thin red solid;" type="text" class="form-control" id="late_charge_amount" name="lamount"  readonly required />
-                    </div>
-                    <button class="btn btn-sm btn-block btn-danger" type="submit">Submit Payment</button>
-                </form>
             </div>
         </div>
     </div>

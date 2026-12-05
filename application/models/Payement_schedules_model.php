@@ -11,6 +11,13 @@ class Payement_schedules_model extends CI_Model
     public $order = 'DESC';
     private $transaction_fields = null;
 
+    /** Financed charges retained in the contract but not classified as admin/interest/cover. */
+    public static function financed_fee_for_schedule($row)
+    {
+        return round(max(0,(float)($row->amount??0)-(float)($row->principal??0)
+            -(float)($row->interest??0)-(float)($row->padmin_fee??0)-(float)($row->ploan_cover??0)),2);
+    }
+
     function __construct()
     {
         parent::__construct();
@@ -81,18 +88,6 @@ class Payement_schedules_model extends CI_Model
         if (empty($schedules)) {
             return;
         }
-        if ($this->db->table_exists('loan_charge_state') && $this->db->where('loan_id', $loan_number)->count_all_results('loan_charge_state') > 0) {
-            // Component balances are authoritative. Restructure replays receipts
-            // in installment order; do not redistribute contract cash separately
-            // from the penalties paid by those same receipts.
-            $next = $this->db->where('loan_id', $loan_number)
-                ->group_start()->where('status !=', 'PAID')->or_where('total_late_charge >', 0)->group_end()
-                ->order_by('payment_number')->get($this->table)->row();
-            $last = end($schedules);
-            $this->db->where('loan_id',$loan_number)->update('loan',array('next_payment_id'=>$next ? $next->payment_number : $last->payment_number+1));
-            $this->recalculate_loan_balances($loan_number);
-            return;
-        }
 
         $total_paid = 0.0;
         $last_payment_number = 0;
@@ -101,13 +96,13 @@ class Payement_schedules_model extends CI_Model
             $last_payment_number = (int)$schedule->payment_number;
         }
 
-        $remaining_paid = $total_paid;
+        $remaining_paid = round($total_paid,2);
         $first_incomplete = null;
 
         foreach ($schedules as $schedule) {
             $schedule_amount = (float)$schedule->amount;
-            $allocated = min($remaining_paid, $schedule_amount);
-            $remaining_paid -= $allocated;
+            $allocated = round(min($remaining_paid, $schedule_amount),2);
+            $remaining_paid = round($remaining_paid-$allocated,2);
 
             $is_fully_paid = ($allocated + 0.0001) >= $schedule_amount;
             $is_partial = ($allocated > 0.0) && !$is_fully_paid;
@@ -142,7 +137,8 @@ class Payement_schedules_model extends CI_Model
 
     public function normalize_after_reversal($loan_number)
     {
-        $this->normalize_schedule_payment_allocation($loan_number);
+        $result=$this->repair_loan_payment_state($loan_number);
+        if(isset($result['error']))throw new RuntimeException($result['error']);
     }
 
     /**
@@ -156,126 +152,123 @@ class Payement_schedules_model extends CI_Model
     {
         $this->db->trans_begin();
         try {
-            $charges=$this->charge_model(); $charges->assert_installed();
-            $loan=$this->db->query('SELECT * FROM loan WHERE loan_id = ? FOR UPDATE',array((int)$loan_id))->row();
+            $loan=$this->db->query('SELECT * FROM loan WHERE loan_id=? FOR UPDATE',array((int)$loan_id))->row();
             if (!$loan) throw new RuntimeException('Loan was not found.');
             $rows=$this->db->where('loan_id',(int)$loan_id)->order_by('payment_number')->get($this->table)->result();
             if (!$rows) throw new RuntimeException('No payment schedules were found.');
-            $states=$charges->states($loan_id,$rows);
-            $valid=$this->db->query("SELECT t.* FROM transactions t WHERE t.loan_id=? AND t.transaction_type=3 AND t.amount>0
-                AND NOT EXISTS(SELECT 1 FROM transaction a WHERE a.transaction_id=t.ref AND a.reversed='Yes')
-                ORDER BY t.date_stamp,t.transaction_id",array((int)$loan_id))->result();
-            $ledger_count=$this->db->where('loan_id',(int)$loan_id)->where('transaction_type',3)->count_all_results('transactions');
-            $existing=0; foreach($rows as $row) $existing+=(float)$row->paid_amount;
-            if (!$ledger_count && $existing>.01) throw new RuntimeException('Schedule payments have no repayment history. Reconcile the source records first.');
-            $legacy=0; $total=0; $new=array(); $last_date=null;
-            foreach($valid as $payment) {
-                $total+=(float)$payment->amount; $last_date=$payment->date_stamp;
-                if ($payment->description!=='charge_policy_v1') $legacy+=(float)$payment->amount;
-                else {
-                    $key=$payment->ref.'|'.$payment->date_stamp;
-                    if (!isset($new[$key])) $new[$key]=array('amount'=>0,'date'=>$payment->date_stamp);
-                    $new[$key]['amount']+=(float)$payment->amount;
+            $payments=$this->valid_contract_receipts($loan_id);
+            $existing=0;foreach($rows as $row)$existing+=(float)$row->paid_amount;
+            if (!$payments && $existing>.01) throw new RuntimeException('Schedule payments have no verified repayment history.');
+            $paid=0;$capacity=0;$buckets=array();$index=0;
+            foreach($payments as $payment){$paid+=(float)$payment->amount;$buckets[]=array('cents'=>(int)round($payment->amount*100),'date'=>$payment->date_stamp);}
+            $left=(int)round($paid*100);
+            foreach($rows as $row){
+                $due=(int)round($row->amount*100);$allocated=min($left,$due);$left-=$allocated;$capacity+=$due;
+                $needed=$allocated;$last=null;
+                while($needed>0 && isset($buckets[$index])) {
+                    $used=min($needed,$buckets[$index]['cents']);$needed-=$used;$buckets[$index]['cents']-=$used;
+                    $last=$buckets[$index]['date'];if($buckets[$index]['cents']===0)$index++;
                 }
+                $full=$allocated >= $due;
+                $this->db->where('id',$row->id)->update($this->table,array('paid_amount'=>$allocated/100,
+                    'paid_date'=>$allocated>0?$last:null,'status'=>$full?'PAID':($allocated>0?'PARTIAL PAID':'NOT PAID'),
+                    'partial_paid'=>!$full && $allocated>0?'YES':'NO','total_late_charge'=>0));
             }
-            $left=$legacy; $capacity=0;
-            foreach($rows as $row) {
-                $n=$row->payment_number; $capacity+=(float)$row->amount;
-                $copy=clone $row; $copy->paid_amount=min(max(0,$left),(float)$row->amount);
-                $left-=$copy->paid_amount;
-                $states[$n]=array_merge($states[$n],Loan_charge_policy::seed($copy));
-                $paid_penalty=$this->db->query("SELECT COALESCE(SUM(c.amount),0) total FROM loan_payment_components c
-                    WHERE c.loan_id=? AND c.payment_number=? AND c.component='penalty'
-                    AND NOT EXISTS(SELECT 1 FROM transaction a WHERE a.transaction_id=c.ref AND a.reversed='Yes')",array((int)$loan_id,$n))->row();
-                $states[$n]['penalty_paid']=(float)$paid_penalty->total;
-            }
-            foreach($new as $payment) {
-                $allocation=Loan_charge_policy::allocate($rows,$states,$payment['amount'],$payment['date'],false);
-                $states=$allocation['states'];
-            }
-            $applied=0;
-            foreach($states as $state) foreach(Loan_charge_policy::$components as $component=>$field) $applied+=(float)$state['paid_'.$component];
-            if (abs($applied-min($capacity,$total))>.02) throw new RuntimeException('Repayment totals did not reconcile.');
-            $charges->save_states($loan_id,$rows,$states,$last_date);
             $this->normalize_schedule_payment_allocation($loan_id);
-            if (in_array($loan->loan_status,array('ACTIVE','CLOSED'),true)) {
-                $this->db->where('loan_id',(int)$loan_id)->update('loan',array('loan_status'=>$this->is_loan_fully_paid($loan_id)?'CLOSED':'ACTIVE'));
+            if(in_array($loan->loan_status,array('ACTIVE','CLOSED'),true) && strtoupper((string)($loan->paid_off??''))!=='YES') {
+                // Evaluate reads before building the update: get() resets CI's WHERE state.
+                $status=$this->is_loan_fully_paid($loan_id)?'CLOSED':'ACTIVE';
+                $this->db->query('UPDATE loan SET loan_status=? WHERE loan_id=?',array($status,(int)$loan_id));
             }
-            if (!$this->db->trans_status()) throw new RuntimeException('Schedule reconciliation failed.');
+            if(!$this->db->trans_status())throw new RuntimeException('Schedule reconciliation failed.');
             $this->db->trans_commit();
-            return array('loan_id'=>(int)$loan_id,'total_txn_paid'=>round($total,2),'total_schedule_amount'=>round($capacity,2),'applied'=>round($applied,2),'unapplied'=>round(max(0,$total-$applied),2));
-        } catch(Throwable $e) { $this->db->trans_rollback(); return array('error'=>$e->getMessage()); }
+            return array('loan_id'=>(int)$loan_id,'total_txn_paid'=>round($paid,2),'total_schedule_amount'=>$capacity/100,
+                'applied'=>min(round($paid,2),$capacity/100),'unapplied'=>max(0,$left/100));
+        }catch(Throwable $e){$this->db->trans_rollback();return array('error'=>$e->getMessage());}
     }
-    /**
-     * Pay loan with late charges allocation priority
-     * Payment sequence: Late charges -> Loan cover -> Admin fees -> Interest -> Principal
-     */
-    private function charge_model()
+
+    /** One real receipt per reference; allocations are a fallback, never an addition. */
+    public function valid_contract_receipts($loan_id)
     {
-        $this->load->model('Late_charges_model');
-        return $this->Late_charges_model;
+        $adjustment=$this->db->query("SELECT 1 FROM transactions t WHERE t.loan_id=? AND t.amount<0 AND t.transaction_type IN (1,3)
+            AND NOT EXISTS(SELECT 1 FROM transaction a WHERE a.transaction_id=t.ref AND a.reversed='Yes') LIMIT 1",array((int)$loan_id))->row();
+        if($adjustment)throw new RuntimeException('Negative repayment adjustments require review before rebuilding.');
+        $payments=$this->db->query("SELECT t.ref, SUM(t.amount) amount, MAX(t.date_stamp) date_stamp,
+            SUM(CASE WHEN t.transaction_type=1 THEN 1 ELSE 0 END) receipt_count FROM transactions t
+            WHERE t.loan_id=? AND t.amount>0 AND t.ref NOT LIKE 'GF.%'
+            AND NOT EXISTS(SELECT 1 FROM transaction a WHERE a.transaction_id=t.ref AND a.reversed='Yes')
+            AND ((t.transaction_type=1 AND t.payment_number>0) OR (t.transaction_type=3
+                AND NOT EXISTS(SELECT 1 FROM transactions r WHERE r.loan_id=t.loan_id AND r.ref=t.ref
+                    AND r.transaction_type=1 AND r.payment_number>0 AND r.amount>0)))
+            GROUP BY t.ref ORDER BY date_stamp,t.ref",array((int)$loan_id))->result();
+        $loan=$this->db->where('loan_id',(int)$loan_id)->get('loan')->row();
+        foreach($payments as $payment) {
+            if(!$payment->ref || $payment->receipt_count>1)throw new RuntimeException('Duplicate or missing repayment reference.');
+            if(!$payment->receipt_count) {
+                $deposits=$this->db->where('transaction_id',$payment->ref)->where('account_number',$loan->loan_number)
+                    ->where('transaction_type','deposit')->where('credit >',0)->get('transaction')->result();
+                if(count($deposits)!==1 || (float)$deposits[0]->credit > (float)$payment->amount+.01)throw new RuntimeException('Unverified legacy repayment '.$payment->ref);
+                // Legacy type-3 rows can contain cumulative installment totals.
+                // The unique, unreversed loan-account cash deposit is the amount
+                // received for this reference; never add the carried-forward total.
+                $payment->amount=round((float)$deposits[0]->credit,2);
+                $payment->date_stamp=$deposits[0]->system_time;
+            }
+        }
+        return $payments;
     }
+
+    /**
+     * Compatibility entry point for existing callers; allocates contract cash only.
+     */
+
+
 
     public function pay_loan_with_late_charges($loan_number, $pay_number, $amount, $date, $tid)
     {
-        return $this->allocate_framework_payment($loan_number, $amount, $date, $tid);
+        return $this->allocate_contract_payment($loan_number, $amount, $date, $tid);
     }
 
     private function process_standard_payment($loan_number, $pay_number, $amount, $date, $tid)
     {
-        $result = $this->allocate_framework_payment($loan_number, $amount, $date, $tid);
+        $result = $this->allocate_contract_payment($loan_number, $amount, $date, $tid);
         return !empty($result['success']);
     }
 
-    private function allocate_framework_payment($loan_id, $amount, $date, $tid)
+    private function allocate_contract_payment($loan_id,$amount,$date,$tid)
     {
-        if ((int)$loan_id <= 0 || !is_numeric($amount) || (float)$amount <= 0 || !is_finite((float)$amount)) return array('success'=>false);
+        if((int)$loan_id<=0 || !is_numeric($amount) || !is_finite((float)$amount) || (float)$amount<=0)return array('success'=>false,'error'=>'Invalid payment.');
         $this->db->trans_begin();
         try {
-            $charges=$this->charge_model();
-            $charges->assert_installed();
-            $loan=$this->db->query('SELECT * FROM loan WHERE loan_id = ? FOR UPDATE',array((int)$loan_id))->row();
-            if (!$loan || $loan->loan_status!=='ACTIVE') throw new RuntimeException('Only active loans accept repayments.');
-            if ($this->db->where('loan_id',(int)$loan_id)->where('ref',$tid)->count_all_results('loan_payment_components')) throw new RuntimeException('This repayment reference has already been allocated.');
-            $today=(new DateTimeImmutable('now',new DateTimeZone('Africa/Blantyre')))->format('Y-m-d');
-            if (substr($date,0,10)>$today) throw new RuntimeException('Future-dated repayments are not supported.');
-            $current=$charges->refresh_loan($loan_id,$date);
-            $allocated=Loan_charge_policy::allocate($current['rows'],$current['states'],round((float)$amount,2),$date);
-            if ($allocated['remaining']>0.005) throw new RuntimeException('Payment exceeds the total outstanding balance.');
-            $contracts=array(); $log=array();
-            foreach($allocated['allocations'] as $allocation) {
-                $component=$allocation['component']; $n=$allocation['payment_number'];
-                $this->db->insert('loan_payment_components',array_merge($allocation,array('loan_id'=>(int)$loan_id,'ref'=>$tid,'paid_at'=>$date)));
-                $log[$component]=($log[$component]??0)+$allocation['amount'];
-                if ($component!=='penalty') $contracts[$n]=($contracts[$n]??0)+$allocation['amount'];
+            $loan=$this->db->query('SELECT * FROM loan WHERE loan_id=? FOR UPDATE',array((int)$loan_id))->row();
+            if(!$loan || !in_array($loan->loan_status,array('ACTIVE','WRITTEN_OFF','CLOSED'),true))throw new RuntimeException('Only active, closed or written-off loans accept repayments.');
+            if($this->db->where('loan_id',(int)$loan_id)->where('ref',$tid)->where('transaction_type',3)->count_all_results('transactions'))throw new RuntimeException('This repayment reference has already been allocated.');
+            $parsed=DateTimeImmutable::createFromFormat('!Y-m-d',substr((string)$date,0,10));
+            if(!$parsed || $parsed->format('Y-m-d')!==substr((string)$date,0,10) || $parsed->format('Y-m-d')>(new DateTimeImmutable('now',new DateTimeZone('Africa/Blantyre')))->format('Y-m-d'))throw new RuntimeException('Invalid or future repayment date.');
+            $rows=$this->db->where('loan_id',(int)$loan_id)->order_by('payment_number')->get($this->table)->result();
+            if(!$rows)throw new RuntimeException('No repayment schedules were found.');
+            $remaining=(int)round($amount*100);$due=0;
+            foreach($rows as $row)$due+=max(0,(int)round(($row->amount-$row->paid_amount)*100));
+            $excess=max(0,$remaining-$due);
+            foreach($rows as $row){
+                $allocated=min($remaining,max(0,(int)round(($row->amount-$row->paid_amount)*100)));
+                if(!$allocated)continue;$remaining-=$allocated;
+                $paid=(int)round($row->paid_amount*100)+$allocated;$full=$paid >= (int)round($row->amount*100);
+                $this->db->where('id',$row->id)->update($this->table,array('paid_amount'=>$paid/100,'paid_date'=>$date,
+                    'total_late_charge'=>0,'status'=>$full?'PAID':'PARTIAL PAID','partial_paid'=>$full?'NO':'YES'));
+                $this->insert_transaction_compat(array('ref'=>$tid,'loan_id'=>(int)$loan_id,'amount'=>$allocated/100,
+                    'payment_number'=>$row->payment_number,'transaction_type'=>3,'description'=>'Contract repayment',
+                    'payment_proof'=>'null','added_by'=>$this->session->userdata('user_id'),'date_stamp'=>$date));
             }
-            // Type 3 is contract repayment only. Penalties have their own ledger
-            // and must never inflate schedule paid_amount or principal.
-            foreach($contracts as $number=>$paid) $this->insert_transaction_compat(array(
-                'ref'=>$tid,'loan_id'=>(int)$loan_id,'amount'=>round($paid,2),'payment_number'=>$number,
-                'transaction_type'=>3,'description'=>'charge_policy_v1','payment_proof'=>'null',
-                'added_by'=>$this->session->userdata('user_id'),'date_stamp'=>$date));
-            foreach($allocated['allocations'] as $allocation) {
-                if ($allocation['component'] !== 'penalty') continue;
-                $this->insert_transaction_compat(array('ref'=>$tid,'loan_id'=>(int)$loan_id,
-                    'amount'=>$allocation['amount'],'payment_number'=>$allocation['payment_number'],
-                    'transaction_type'=>2,'description'=>'charge_policy_v1','payment_proof'=>'null',
-                    'added_by'=>$this->session->userdata('user_id'),'date_stamp'=>$date));
-            }
-            $charges->save_states($loan_id,$current['rows'],$allocated['states'],$date);
-            $this->normalize_schedule_payment_allocation($loan_id);
-            $this->close_loan_if_fully_paid($loan_id);
-            if (!$this->db->trans_status()) throw new RuntimeException('Repayment allocation failed.');
-            $this->db->trans_commit();
-            $messages=array();
-            foreach($log as $component=>$paid) $messages[]=ucfirst($component).': MWK '.number_format($paid,2);
-            return array('success'=>true,'amount_allocated'=>round((float)$amount,2),'remaining_amount'=>0,'allocation_log'=>$messages);
-        } catch (Throwable $e) {
-            $this->db->trans_rollback();
-            log_message('error','Loan payment allocation: '.$e->getMessage());
-            return array('success'=>false,'error'=>$e->getMessage());
-        }
+            if($excess>0)$this->insert_transaction_compat(array('ref'=>$tid,'loan_id'=>(int)$loan_id,'amount'=>$excess/100,
+                'payment_number'=>0,'transaction_type'=>3,'description'=>'Unapplied repayment credit',
+                'payment_proof'=>'null','added_by'=>$this->session->userdata('user_id'),'date_stamp'=>$date));
+            $this->normalize_schedule_payment_allocation($loan_id);$this->close_loan_if_fully_paid($loan_id);
+            if(!$this->db->trans_status())throw new RuntimeException('Repayment allocation failed.');
+            $this->db->trans_commit();return array('success'=>true,'amount_allocated'=>round((float)$amount-$excess/100,2),'remaining_amount'=>$excess/100,'allocation_log'=>array('Contract repayment: MWK '.number_format((float)$amount-$excess/100,2),'Unapplied credit: MWK '.number_format($excess/100,2)));
+        }catch(Throwable $e){$this->db->trans_rollback();log_message('error',$e->getMessage());return array('success'=>false,'error'=>$e->getMessage());}
     }
+
     // get all
     function get_all()
     {
@@ -284,7 +277,6 @@ class Payement_schedules_model extends CI_Model
     }
 	function get_all_by_id($id)
 	{
-        $this->charge_model()->refresh_loan($id);
         $this->normalize_schedule_payment_allocation($id);
 		$this->db->select('*');
 		$this->db->order_by($this->id, $this->order);
@@ -340,7 +332,7 @@ class Payement_schedules_model extends CI_Model
 
 		foreach ((array) $payments as $row) {
 			$amount = (float) ($row->amount ?? 0);
-			$late_charge = (float) ($row->total_late_charge ?? 0);
+			 $late_charge = 0;
 			$paid = (float) ($row->paid_amount ?? 0);
 
 			$total_scheduled += $amount;
@@ -398,7 +390,7 @@ class Payement_schedules_model extends CI_Model
         foreach ($schedules as $index => $schedule) {
             $remaining = max(0.0,
                 (float) ($schedule->amount ?? 0)
-                + (float) ($schedule->total_late_charge ?? 0)
+                + 0.0
                 - (float) ($schedule->paid_amount ?? 0)
             );
             if ($remaining > 0.005) {
@@ -432,7 +424,6 @@ class Payement_schedules_model extends CI_Model
             if ($payment_number <= $full_through_number) {
                 $full_amount += max(0.0,
                     $scheduled_amount
-                    + max(0.0, (float) ($schedule->total_late_charge ?? 0))
                     - $paid_amount
                 );
                 continue;
@@ -441,12 +432,9 @@ class Payement_schedules_model extends CI_Model
             // Payments are allocated proportionally on partially-paid schedules
             // elsewhere in this model, so use the same rule for principal owing.
             $principal = max(0.0, (float) ($schedule->principal ?? 0));
-            $component_state = isset($schedule->loan_id) ? $this->db->where('loan_id',(int)$schedule->loan_id)
-                ->where('payment_number',$payment_number)->get('loan_charge_state')->row() : null;
-            $principal_paid = $component_state ? (float)$component_state->paid_principal : ($scheduled_amount > 0
-                ? min($principal, $principal * min(1, $paid_amount / $scheduled_amount)) : 0.0);
+            $principal_paid = $scheduled_amount > 0 ? min($principal, $principal * min(1, $paid_amount / $scheduled_amount)) : 0;
             $principal_amount += max(0.0, $principal - $principal_paid);
-            $full_amount += max(0, (float)($schedule->total_late_charge ?? 0));
+            $full_amount += max(0, 0.0);
         }
 
         $full_amount = round($full_amount, 2);
@@ -468,22 +456,20 @@ class Payement_schedules_model extends CI_Model
     {
         $this->db->trans_begin();
         try {
-            $charges=$this->charge_model();
-            $current=$charges->refresh_loan($loan_id,$date);
+            $loan=$this->db->query('SELECT * FROM loan WHERE loan_id=? FOR UPDATE',array((int)$loan_id))->row();
+            if(!$loan || $loan->loan_status!=='ACTIVE')throw new RuntimeException('Only active loans accept payoff.');
             $rows=$this->db->where('loan_id',(int)$loan_id)->order_by('payment_number')->get($this->table)->result();
             $fresh=$this->calculate_payoff($rows);
             if (!$fresh || abs($fresh->payoff_amount-$payoff->payoff_amount)>.01) throw new RuntimeException('Payoff quote changed; refresh the quote.');
             foreach($rows as $row) {
                 if ($row->payment_number <= $fresh->full_through_payment) continue;
-                $state=$current['states'][$row->payment_number];
-                // Waive only unpaid future fees/interest; retain paid components
-                // and the original principal so the principal ledger stays valid.
-                $update=array('ploan_cover'=>$state['paid_cover'],'padmin_fee'=>$state['paid_admin'],
-                    'interest'=>$state['paid_interest']);
+                $ratio=$row->amount>0?min(1,$row->paid_amount/$row->amount):0;
+                $update=array('ploan_cover'=>round($row->ploan_cover*$ratio,2),'padmin_fee'=>round($row->padmin_fee*$ratio,2),
+                    'interest'=>round($row->interest*$ratio,2));
                 $update['amount']=round($row->principal+array_sum($update),2);
                 $this->db->where('id',$row->id)->update($this->table,$update);
             }
-            $result=$this->allocate_framework_payment($loan_id,$fresh->payoff_amount,$date,$transaction_ref);
+            $result=$this->allocate_contract_payment($loan_id,$fresh->payoff_amount,$date,$transaction_ref);
             if (empty($result['success'])) throw new RuntimeException($result['error']??'Payoff allocation failed.');
             $total=$this->db->select_sum('amount')->where('loan_id',(int)$loan_id)->get($this->table)->row();
             $this->db->where('loan_id',(int)$loan_id)->update('loan',array('paid_off'=>'YES','loan_status'=>'CLOSED','loan_amount_total'=>$total->amount));
@@ -506,7 +492,6 @@ class Payement_schedules_model extends CI_Model
 	}
 	  function get_all_by_idPayNumber($id,$paymentnumber)
 	{
-        $this->charge_model()->refresh_loan($id);
         $this->normalize_schedule_payment_allocation($id);
 		$this->db->select('*');
 		$this->db->order_by($this->id, $this->order);
@@ -526,7 +511,6 @@ class Payement_schedules_model extends CI_Model
      
    function get_next($pay_number,$id)
     {
-        $this->charge_model()->refresh_loan($id);
 		$this->normalize_schedule_payment_allocation($id);
 
         $this->db->where('loan_id',$id);
@@ -672,19 +656,12 @@ class Payement_schedules_model extends CI_Model
 
         $schedules = $this->db->where('loan_id', $loan_id)->order_by('payment_number', 'ASC')->get($this->table)->result();
         $running_balance = (float) $loan->loan_principal;
-        $component_states = array();
-        if ($this->db->table_exists('loan_charge_state')) {
-            foreach ($this->db->where('loan_id',(int)$loan_id)->get('loan_charge_state')->result() as $state) $component_states[$state->payment_number]=$state;
-        }
-
         foreach ($schedules as $s) {
             $principal = (float) ($s->principal ?? 0);
             $amount = (float) ($s->amount ?? 0);
             $paid = max(0.0, (float) ($s->paid_amount ?? 0));
 
-            if (isset($component_states[$s->payment_number])) {
-                $principal_paid = min($principal, max(0,(float)$component_states[$s->payment_number]->paid_principal));
-            } elseif ($paid > 0 && $amount > 0) {
+            if ($paid > 0 && $amount > 0) {
                 $principal_paid = min($principal, $principal * ($paid / $amount));
             } else {
                 $principal_paid = 0.0;
@@ -743,7 +720,7 @@ class Payement_schedules_model extends CI_Model
             $total_due += $amount;
             $total_paid += $paid;
 
-            if ($paid + 0.0001 < $amount || (float)$row->total_late_charge > 0.005) {
+            if ($paid + 0.0001 < $amount) {
                 return false;
             }
 
@@ -991,19 +968,38 @@ public function bad_debits($from,$to){
     }
 
     // insert data
+    private function apply_repayment_date_rule($data, $loan_id)
+    {
+        if (!isset($data['payment_schedule'])) return $data;
+        require_once __DIR__.'/../helpers/loan_repayment_date_helper.php';
+        $product=$this->db->select('p.product_name')->from('loan l')
+            ->join('loan_products p','p.loan_product_id=l.loan_product')
+            ->where('l.loan_id',(int)$loan_id)->get()->row();
+        if (!$product) throw new RuntimeException('Cannot resolve the loan product for this schedule.');
+        $data['payment_schedule']=loan_repayment_business_date($data['payment_schedule'],$product->product_name);
+        return $data;
+    }
+
     function insert($data)
     {
+        $data=$this->apply_repayment_date_rule($data,$data['loan_id']);
         $this->db->insert($this->table, $data);
     }
 
     // update data
     function update1($id, $data)
     {
+        $data=$this->apply_repayment_date_rule($data,$id);
         $this->db->where('loan_id', $id);
         $this->db->update($this->table, $data);
     }
 	function update($id, $data)
     {
+        if(isset($data['payment_schedule'])) {
+            $schedule=$this->db->select('loan_id')->where($this->id,$id)->get($this->table)->row();
+            if(!$schedule)throw new RuntimeException('Schedule was not found.');
+            $data=$this->apply_repayment_date_rule($data,$data['loan_id']??$schedule->loan_id);
+        }
         $this->db->where($this->id, $id);
         $this->db->update($this->table, $data);
     }

@@ -73,12 +73,7 @@ node index.js
 
 By default, the service runs on port `4500`.
 
-To use a different port, set `REPORT_PORT` before starting:
-
-```powershell
-$env:REPORT_PORT="4600"
-node index.js
-```
+Change `REPORT_SERVICE_BASE_URL` in `application/helpers/report_service_helper.php`, then restart Node. PHP connections and the Node listener both use that value.
 
 When the service starts successfully, it prints a message similar to:
 
@@ -498,7 +493,7 @@ Check that:
 - Dependencies are installed with `npm install`.
 - Port `4500` is not already being used.
 
-If the port is busy, start the service with another port using `REPORT_PORT`.
+If the port is busy, change the URL in `application/helpers/report_service_helper.php` and restart the service.
 
 ### Database Connection Fails
 
@@ -563,5 +558,5 @@ Check that:
 | Loan date batch page | `http://localhost:4500/loan-date-batch-editor` |
 | Report output folder | `bulk_report\reports` |
 | Generate group loan batches | `node generateGroupLoanBatches.js` |
-| Change port | Set `REPORT_PORT` before starting |
+| Change port | Edit `report_service_helper.php`, then restart |
 | Change database | Set `DB_HOST`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` |

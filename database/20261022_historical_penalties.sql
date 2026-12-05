@@ -1,3 +1,4 @@
+-- RETIRED 2026-11-23: historical record only. Do not install; use Retire_late_charges for removal.
 -- Install after 20261022_late_charge_framework.sql. No balances are changed here.
 CREATE TABLE IF NOT EXISTS loan_penalty_reconstructions (
  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,

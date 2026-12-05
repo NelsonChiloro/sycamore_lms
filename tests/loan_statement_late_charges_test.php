@@ -15,7 +15,8 @@ $payments=array((object)array('payment_number'=>1,'payment_schedule'=>'2026-02-0
     (object)array('payment_number'=>2,'payment_schedule'=>'2026-03-01','principal'=>100000,'interest'=>0,
     'amount'=>100000,'paid_amount'=>0,'loan_balance'=>100000,'status'=>'NOT PAID','total_late_charge'=>1234.56));
 ob_start();require __DIR__.'/../application/views/loan/_loan_statement_page.php';$html=ob_get_clean();
-foreach(array('Late Charges(MWK)','Late Charges Outstanding:','1,234.56','101,234.56','Total Outstanding:') as $expected) {
-    if (strpos($html,$expected)===false) throw new RuntimeException('PDF template is missing '.$expected);
+foreach(array('Late Charges(MWK)','Late Charges Outstanding:','1,234.56','101,234.56') as $removed) {
+    if (strpos($html,$removed)!==false) throw new RuntimeException('PDF template still includes '.$removed);
 }
-echo "PASS: exported statement includes installment penalties, penalty summary, and total outstanding including penalties.\n";
+if(strpos($html,'100,000.00')===false)throw new RuntimeException('Contract balance missing.');
+echo "PASS: statement shows contract balance and ignores retired penalty fields.\n";

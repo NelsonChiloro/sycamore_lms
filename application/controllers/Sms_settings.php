@@ -14,7 +14,7 @@ class Sms_settings extends CI_Controller
 
     public function index()
     {
-        $q = urldecode($this->input->get('q', TRUE));
+        $q = urldecode((string)$this->input->get('q', TRUE));
         $start = intval($this->input->get('start'));
         
         if ($q <> '') {
@@ -86,7 +86,8 @@ class Sms_settings extends CI_Controller
 	    'loan_payment_notification' => set_value('loan_payment_notification'),
 	    'deposit_withdraw_notification' => set_value('deposit_withdraw_notification'),
 	);
-        $this->load->view('sms_settings/sms_settings_form', $data);
+        $data = array_merge($data, $this->Sms_settings_model->channel_form_values($row ?? null));
+            $this->load->view('sms_settings/sms_settings_form', $data);
     }
     
     public function create_action() 
@@ -138,6 +139,7 @@ class Sms_settings extends CI_Controller
 		'deposit_withdraw_notification' => set_value('deposit_withdraw_notification', $row->deposit_withdraw_notification),
 	    );
             $this->load->view('admin/header');
+            $data = array_merge($data, $this->Sms_settings_model->channel_form_values($row ?? null));
             $this->load->view('sms_settings/sms_settings_form', $data);
             $this->load->view('admin/footer');
         } else {
@@ -201,6 +203,11 @@ class Sms_settings extends CI_Controller
 	$this->form_validation->set_rules('loan_payment_notification', 'loan payment notification', 'trim|required');
 	$this->form_validation->set_rules('deposit_withdraw_notification', 'deposit withdraw notification', 'trim|required');
 
+        foreach(array('email','whatsapp') as $channel) foreach(Sms_settings_model::notification_events() as $event=>$label) {
+            $this->form_validation->set_rules($channel.'_'.$event, $channel.' '.$label, 'required|in_list[Yes,No]');
+        }
+        $this->form_validation->set_rules('before_notice_period', 'Reminder lead days', 'required|integer|greater_than_equal_to[0]|less_than_equal_to[365]');
+        $this->form_validation->set_rules('arrears_age', 'Overdue reminder days', 'required|integer|greater_than_equal_to[0]|less_than_equal_to[365]');
 	$this->form_validation->set_rules('id', 'id', 'trim');
 	$this->form_validation->set_error_delimiters('<span class="text-danger">', '</span>');
     }

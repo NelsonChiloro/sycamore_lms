@@ -385,40 +385,30 @@ const findBranch = async (branchReference) => {
 /**
  * JOIN branches when loan.branch may store branches.id, Code, or BranchCode.
  */
+function sqlResolvedBranchId(loanAlias = 'l') {
+    const value = 'TRIM(CAST(' + loanAlias + '.branch AS CHAR))';
+    return `(SELECT rb.id FROM branches rb
+        WHERE CAST(rb.id AS CHAR)=${value}
+           OR NULLIF(TRIM(CAST(rb.Code AS CHAR)), '')=${value}
+           OR NULLIF(TRIM(CAST(rb.BranchCode AS CHAR)), '')=${value}
+        ORDER BY CASE WHEN CAST(rb.id AS CHAR)=${value} THEN 0
+                      WHEN TRIM(CAST(rb.Code AS CHAR))=${value} THEN 1 ELSE 2 END, rb.id
+        LIMIT 1)`;
+}
+
 function sqlBranchJoin(loanAlias = 'l', branchAlias = 'b') {
-    return `LEFT JOIN branches ${branchAlias} ON (
-        ${loanAlias}.branch = ${branchAlias}.id
-        OR ${loanAlias}.branch = ${branchAlias}.Code
-        OR ${loanAlias}.branch = ${branchAlias}.BranchCode
-    )`;
+    return `LEFT JOIN branches ${branchAlias} ON ${branchAlias}.id=${sqlResolvedBranchId(loanAlias)}`;
 }
 
-/** Branch name without multiplying loan rows when several branch rows match. */
 function sqlBranchNameExpr(loanAlias = 'l') {
-    return `COALESCE((
-        SELECT b.BranchName FROM branches b
-        WHERE ${loanAlias}.branch = b.id
-           OR ${loanAlias}.branch = b.Code
-           OR ${loanAlias}.branch = b.BranchCode
-        LIMIT 1
-    ), 'Unknown')`;
+    return `COALESCE((SELECT bn.BranchName FROM branches bn WHERE bn.id=${sqlResolvedBranchId(loanAlias)}), 'Unknown')`;
 }
 
-/**
- * Append branch filter (UI passes branches.id) matching any stored loan.branch form.
- */
 function appendBranchFilter(whereClause, queryParams, branch, loanAlias = 'l') {
-    if (!branch || branch === 'All') {
-        return whereClause;
-    }
-    queryParams.push(branch, branch, branch);
-    return `${whereClause} AND (
-        ${loanAlias}.branch = ?
-        OR ${loanAlias}.branch IN (SELECT Code FROM branches WHERE id = ?)
-        OR ${loanAlias}.branch IN (SELECT BranchCode FROM branches WHERE id = ?)
-    )`;
+    if (!branch || branch === 'All') return whereClause;
+    queryParams.push(branch);
+    return `${whereClause} AND ${sqlResolvedBranchId(loanAlias)} = ?`;
 }
-
 
 // Function to get previous loan
 const getPreviousLoan = async (customerID, callback) => {

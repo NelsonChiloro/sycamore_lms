@@ -513,31 +513,6 @@ $("#edit_id").val(id);
 		$("#textc").html(text);
 		$("#modal-approval-group").modal('show');
 	}
-	function pay_due(loan_id,schedule,loan_amount,paid_amount){
-		console.log(loan_id)
-		console.log(schedule)
-		console.log(loan_amount)
-		console.log(paid_amount)
-		$.ajax({
-			url:"<?php echo base_url()?>Loan/get_late_charg/"+loan_id,
-			method:"GET",
-
-			beforeSend:()=>{
-
-			},success:function(res){
-
-				$("#late_charge_amount").val(res);
-				$("#spc").html(res);
-				$("#pn").val(schedule);
-				$("#spn").html(schedule);
-				$("#lm").val((loan_amount)-(paid_amount));
-				$("#slm").html(loan_amount);
-			},error:()=>{
-				errorToast('Error','Failed to interact with the server')
-			}
-		});
-		$("#late_payment_modal").modal('show');
-	}
 	function pay_borrowed(id){
 
 		$("#pay_borrowed_modal").modal('show');
@@ -2810,7 +2785,7 @@ function mish(id){
 <script>
 $(document).ready(function(){
     // Payment form actions to protect against double submission
-    var paymentActions = ['pay_loan','pay_advance','pay_late_loan','finish_loan'];
+    var paymentActions = ['pay_loan','pay_advance','finish_loan'];
 
     $('form').on('submit', function(e){
         var form = $(this);

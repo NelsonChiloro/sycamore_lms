@@ -487,54 +487,7 @@ $can_accept_payment = in_array(strtoupper(trim((string) $loan_status)), array('A
     </div>
 </div>
 
-<div aria-hidden="true" class="onboarding-modal modal fade" id="late_payment_modal" role="dialog" tabindex="-1">
-    <div class="modal-dialog modal-lg modal-centered" role="document">
-        <div class="modal-content text-center">
-            <span></span><button style="float: right;" aria-label="Close" class="close" data-dismiss="modal" type="button"><span class="close-label">Close</span><span class="anticon anticon-close"></span></button>
-            <div class="onboarding-content" style="padding: 1em;">
-                <h4 class="onboarding-title" >Payments</h4>
-                <p style="color: red;">Are you sure you want to pay  loan  as below details?</p>
-                <table>
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;" width="150">Loan #</td>
-                        <td><?php echo $loan_number ?></td>
-                    </tr>
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;" width="150">Payment #</td>
-                        <td id="spn"></td>
-                    </tr>
 
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;">Payment amt</td>
-                        <td id="slm"></td>
-                    </tr>
-                    <tr>
-                        <td style="text-align: right;padding-right: 10px;">Payment Charge</td>
-                        <td id="spc"></td>
-                    </tr>
-
-
-                </table>
-                <form action="<?php echo base_url('loan/pay_late_loan')?>" class="form-row" method="POST" >
-
-                    <div class="form-group col-lg-12" style="padding: 5em;">
-                        <label for="date">To pay amount  </label>
-                        <input type="text" name="loan_id" value="<?php echo $loan_id?>" hidden>
-                        <input type="text" name="payment_number" id="pn" hidden required>
-
-                        <input style="border: thin red solid;" type="text" class="form-control" id="lm" name="amount"  readonly required />
-
-
-
-                        <label for="late_charge_amount">Late payment charge</label>
-                        <input style="border: thin red solid;" type="text" class="form-control" id="late_charge_amount" name="lamount"  readonly required />
-                    </div>
-                    <button class="btn btn-sm btn-block btn-danger" type="submit">Submit Payment</button>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>
 <?php
 function getMedianSchedule($totalSchedules) {
     // Validate that totalSchedules is an integer

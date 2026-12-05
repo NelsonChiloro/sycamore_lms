@@ -49,7 +49,7 @@ public function portfolio_filter(){
 public function portfolio_dashboard(){
     $data = array(
         'settings'      => get_by_id('settings', 'settings_id', '1'),
-        'node_base_url' => 'http://localhost:4500',
+        'node_base_url' => report_service_base_url(),
         'dashboard_data_url' => base_url('reports/portfolio_dashboard_data'),
     );
     $this->load->view('admin/header', $data);
@@ -1386,6 +1386,51 @@ public function payments_filter() {
         $this->load->view('admin/footer');
     }
 
+    public function rbm_asset_classification() {
+        $this->exposure_classification_form('RBM_ASSET_CLASSIFICATION');
+    }
+
+    public function ifrs9_stage3_classification() {
+        $this->exposure_classification_form('IFRS9_STAGE3_CLASSIFICATION');
+    }
+
+    private function exposure_classification_form($mode) {
+        $this->load->helper('form');
+        $data=array('classification_mode'=>$mode,
+            'classification_title'=>$mode==='RBM_ASSET_CLASSIFICATION'?'RBM Asset Classification':'IFRS 9: Stage 3 Classification',
+            'branches'=>$this->db->order_by('BranchName')->get('branches')->result(),
+            'products'=>$this->db->order_by('product_name')->get('loan_products')->result(),
+            'employees'=>$this->Employees_model->get_report_loan_officers());
+        $this->load->view('admin/header');
+        $this->load->view('reports/exposure_classification_filter',$data);
+        $this->load->view('admin/footer');
+    }
+
+    public function generate_exposure_classification() {
+        if ($this->input->method(true)!=='POST') {show_error('Report generation requires POST.',405);return;}
+        $mode=$this->input->post('classification_mode',true);
+        if (!in_array($mode,array('RBM_ASSET_CLASSIFICATION','IFRS9_STAGE3_CLASSIFICATION'),true)) {show_error('Invalid classification report.',400);return;}
+        $data=array('mode'=>$mode,'user_id'=>$this->session->userdata('user_id'),
+            'user'=>$this->session->userdata('Firstname').' '.$this->session->userdata('Lastname'));
+        foreach(array('branch','product','officer','supervisor') as $field) {
+            $value=$this->input->post($field,true);
+            if ($value!==null && !is_scalar($value)) {show_error('Invalid report filter.',400);return;}
+            $value=trim((string)$value);
+            if ($value!=='' && $value!=='All' && !preg_match('/^[1-9][0-9]*$/',$value)) {show_error('Invalid report filter.',400);return;}
+            $data[$field]=$value===''?'All':$value;
+        }
+        $ch=curl_init(report_service_url('generate-report-exposure-classification'));
+        curl_setopt_array($ch,array(CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,
+            CURLOPT_HTTPHEADER=>array('Content-Type: application/json'),CURLOPT_POSTFIELDS=>json_encode($data),
+            CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>30));
+        $response=curl_exec($ch);$status=curl_getinfo($ch,CURLINFO_HTTP_CODE);$error=curl_error($ch);curl_close($ch);
+        if ($response===false || $status!==202) {
+            log_message('error','Classification queue failed: '.$error.' '.$response);
+            $this->toaster->error('The classification report could not be queued. Check the report service.');
+        } else $this->toaster->success('Classification report queued. Check Generated Reports for progress.');
+        redirect(site_url('report'));
+    }
+
     /**
      * Processes RBM Loan Classification report request by sending it to Node.js API
      *
@@ -1563,7 +1608,7 @@ public function payments_filter() {
         $this->load->view('admin/footer');
     }
     /**
-     * Risk Recovery Report - Shows loans that are at risk or recommended for write-off
+     * Risk Recoveries - receipts received after write-off approval
      *
      * @return void
      */
@@ -1579,14 +1624,21 @@ public function payments_filter() {
 
     /** Submit a Risk Recovery Report to the background report service. */
     public function generate_risk_recovery_report() {
+        if ($this->input->method(true)!=='POST') {show_error('Report generation requires POST.',405);return;}
+        foreach(array('branch','officer','recovery_status') as $field) {
+            $value=$this->input->post($field,true);
+            if($value!==null && !is_scalar($value)){show_error('Invalid report filter.',400);return;}
+            if($field!=='recovery_status' && $value!==null && $value!=='' && !preg_match('/^[1-9][0-9]*$/',(string)$value)){show_error('Invalid report filter.',400);return;}
+        }
+        if(!in_array($this->input->post('recovery_status',true),array(null,'','all','partial','full','none'),true)){show_error('Invalid recovery status.',400);return;}
         $payload = [
             'report_type' => 'Risk Recovery Report',
             'user' => trim($this->session->userdata('Firstname') . ' ' . $this->session->userdata('Lastname')),
             'user_id' => (int)$this->session->userdata('user_id'),
-            'risk_category' => trim((string)$this->input->post('risk_category', true)),
+            'recovery_status' => trim((string)$this->input->post('recovery_status', true)),
             'officer' => trim((string)$this->input->post('officer', true)),
             'branch' => trim((string)$this->input->post('branch', true)),
-            'writeoff' => trim((string)$this->input->post('writeoff', true)),
+
         ];
 
         $ch = curl_init(report_service_url('generate-report-risk-recovery'));

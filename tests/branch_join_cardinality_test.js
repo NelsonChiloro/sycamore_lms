@@ -1,0 +1,21 @@
+'use strict';
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const mysql=require('../bulk_report/node_modules/mysql2/promise');
+const source=fs.readFileSync('bulk_report/databaseHelpers.js','utf8');
+const context={};vm.createContext(context);vm.runInContext(source.slice(source.indexOf('function sqlResolvedBranchId('),source.indexOf('// Function to get previous loan')),context);
+(async()=>{const db=await mysql.createConnection({host:'127.0.0.1',port:3407,user:'root',password:'',database:'charge_framework_test'});
+const run=(sql,params=[])=>db.query(sql.replace(/\bbranches\b/g,'branch_cardinality_test_branches'),params);
+try{
+ assert.equal((await db.query('SELECT DATABASE() name'))[0][0].name,'charge_framework_test');
+ await run('DROP TABLE IF EXISTS branches');
+ await run('CREATE TABLE branches(id INT PRIMARY KEY,Code VARCHAR(30),BranchCode VARCHAR(30),BranchName VARCHAR(50))');
+ await db.query('CREATE TEMPORARY TABLE test_loans(loan_id INT PRIMARY KEY,branch VARCHAR(30),principal INT)');
+ await run("INSERT INTO branches VALUES(7,'BT','0','Blantyre'),(8,'MZ','3','Mzuzu')");
+ await db.query("INSERT INTO test_loans VALUES(1,'7',100),(2,'MZ',200),(3,'3',300),(4,'missing',400)");
+ const sql=`SELECT l.loan_id,b.id branch_id,l.principal FROM test_loans l ${context.sqlBranchJoin('l','b')} ORDER BY l.loan_id`;
+ const [before]=await run(sql);
+ await run("INSERT INTO branches VALUES(9,'7','8','New branch'),(10,'MZ','OTHER','Duplicate legacy code')");
+ const [after]=await run(sql);assert.deepStrictEqual(after,before);assert.equal(after.length,4);assert.equal(after.reduce((a,r)=>a+r.principal,0),1000);
+ const params=[];const filter=context.appendBranchFilter('1=1',params,9,'l');const [wrong]=await run('SELECT l.loan_id FROM test_loans l WHERE '+filter,params);assert.equal(wrong.length,0);
+ console.log('PASS: new colliding branches do not multiply loans, alter totals, steal ID matches or leak into another branch filter.');
+}finally{await run('DROP TABLE IF EXISTS branches');await db.end()}})().catch(e=>{console.error(e);process.exitCode=1});

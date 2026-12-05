@@ -25,16 +25,6 @@ defined('BASEPATH') OR exit('No direct script access allowed');
 |
 */
 $config['base_url'] = 'https://sycamore-test.chumasoft.com/';
-/*
-|--------------------------------------------------------------------------
-| Report Service Base URL
-|--------------------------------------------------------------------------
-|
-| Base URL for the Node report service used by report controllers.
-| Set REPORT_SERVICE_BASE_URL in the environment to override this value.
-|
-*/
-$config['report_service_base_url'] = getenv('REPORT_SERVICE_BASE_URL') ?: 'http://localhost:4500';
 
 /*
 |--------------------------------------------------------------------------
@@ -234,7 +224,7 @@ $config['allow_get_array'] = TRUE;
 | your log files will fill up very fast.
 |
 */
-$config['log_threshold'] = 0;
+$config['log_threshold'] = 1;
 
 /*
 |--------------------------------------------------------------------------
